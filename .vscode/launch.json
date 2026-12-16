@@ -1,0 +1,12 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Build and Run",
+            "type": "node-terminal",
+            "request": "launch",
+            "command": "py -3 -u build.py",
+            "cwd": "${workspaceFolder}"
+        }
+    ]
+}

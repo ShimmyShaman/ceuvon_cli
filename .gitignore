@@ -1,0 +1,32 @@
+bin/
+
+# Images
+*.png
+*.apng
+*.jpg
+*.jpeg
+*.jfif
+*.jxl
+*.gif
+*.bmp
+*.webp
+*.avif
+*.heic
+*.heif
+*.tif
+*.tiff
+*.svg
+*.svgz
+*.ico
+*.icns
+
+# Textures and source images
+*.tga
+*.dds
+*.ktx
+*.ktx2
+*.hdr
+*.exr
+*.psd
+*.xcf
+*.kra
