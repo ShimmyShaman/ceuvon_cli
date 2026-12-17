@@ -31,12 +31,14 @@ init_app :: proc(apd: ^AppData) -> (apr: AppResultType) {
 	init_audio()
 	init_world(apd) or_return
 	init_gui(&apd.gui, apd.device, apd.window) or_return
+	init_session(apd) or_return
 	clog.info("ceuvon initialized.")
 	return
 }
 
 destroy_app :: proc(apd: ^AppData) {
 	clog.info("Destroying ceuvon...")
+	destroy_session(&apd.session)
 	destroy_audio()
 	destroy_world(&apd.world, apd.window)
 	destroy_gui(&apd.gui, apd.device)
@@ -59,9 +61,10 @@ game_loop :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		gt.latest = now
 		gt.frame_count += 1
 
-		if update_input() {
+		if update_input(apd) {
 			break
 		}
+		poll_session(&apd.session)
 
 		update_mark := time.tick_now()
 		update_world(&apd.world, apd.gt, apd.window)
@@ -95,7 +98,7 @@ init_graphics :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		return
 	}
 
-	apd.window = sdl.CreateWindow("ceuvon", 1920, 1080, {.RESIZABLE})
+	apd.window = sdl.CreateWindow("ceuvon", 1920, 1080, {.MAXIMIZED, .BORDERLESS, .FULLSCREEN})
 	if apd.window == nil {
 		clog.error("Failed to create window:", sdl.GetError())
 		apr = .InitializationFailure
@@ -141,7 +144,7 @@ destroy_graphics :: proc(apd: ^AppData) {
 	sdl.Quit()
 }
 
-update_input :: proc() -> (do_end_loop: bool) {
+update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 	event: sdl.Event
 	for sdl.PollEvent(&event) {
 		#partial switch event.type {
@@ -151,6 +154,12 @@ update_input :: proc() -> (do_end_loop: bool) {
 			#partial switch event.key.scancode {
 			case .ESCAPE, .F4:
 				return true
+			}
+		case .MOUSE_BUTTON_DOWN:
+			if event.button.button == sdl.BUTTON_LEFT && event.button.down {
+				if gui_button_hit(&apd.gui, apd.window, event.button.x, event.button.y) {
+					session_on_button(&apd.session)
+				}
 			}
 		}
 	}

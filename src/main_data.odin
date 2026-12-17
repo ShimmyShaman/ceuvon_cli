@@ -5,11 +5,12 @@ import "core:time"
 import sdl "vendor:sdl3"
 
 AppData :: struct {
-	window: ^sdl.Window,
-	device: ^sdl.GPUDevice,
-	world:  World,
-	gui:    GUI,
-	gt:     GameTime,
+	window:  ^sdl.Window,
+	device:  ^sdl.GPUDevice,
+	world:   World,
+	gui:     GUI,
+	gt:      GameTime,
+	session: ClientSession,
 }
 
 GameTime :: struct {

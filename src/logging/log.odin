@@ -134,7 +134,7 @@ logger_thread_fn :: proc(data: rawptr) {
     if time.diff(tick, time.now()) > time.Second * 5 {
       tick = time.now()
       sync.lock(&logger.io_mu)
-      olog.debug("Logging tick")
+      // olog.debug("Logging tick")
       sync.unlock(&logger.io_mu)
     }
 

@@ -46,6 +46,10 @@ GUI :: struct {
 	pointer_down:   bool,
 	screen_w:       u32,
 	screen_h:       u32,
+	button_x:       f32,
+	button_y:       f32,
+	button_w:       f32,
+	button_h:       f32,
 }
 
 init_gui :: proc(gui: ^GUI, device: ^sdl.GPUDevice, window: ^sdl.Window) -> (apr: AppResultType) {
@@ -119,7 +123,7 @@ render_gui :: proc(apd: ^AppData, command_buffer: ^sdl.GPUCommandBuffer, target:
 	}
 
 	sample_gui_fps(gui, apd.gt.deltaf)
-	build_gui_vertices(gui, width, height, &apd.world, apd.gt.update_ms, apd.gt.render_ms)
+	build_gui_vertices(gui, width, height, &apd.world, apd.gt.update_ms, apd.gt.render_ms, session_button_label(&apd.session))
 	if len(gui.vertices) == 0 {
 		return
 	}
@@ -189,11 +193,44 @@ render_gui :: proc(apd: ^AppData, command_buffer: ^sdl.GPUCommandBuffer, target:
 }
 
 @(private = "file")
-build_gui_vertices :: proc(gui: ^GUI, width, height: u32, world: ^World, update_ms, render_ms: f32) {
+build_gui_vertices :: proc(gui: ^GUI, width, height: u32, world: ^World, update_ms, render_ms: f32, button_label: string) {
 	gui.screen_w = width
 	gui.screen_h = height
 	clear(&gui.vertices)
 	append_fps_counter(&gui.vertices, gui.displayed_fps, update_ms, render_ms, width, height)
+	x, y, w, h := session_button_rect(width, height)
+	gui.button_x = x
+	gui.button_y = y
+	gui.button_w = w
+	gui.button_h = h
+	append_session_button(&gui.vertices, button_label, x, y, w, h)
+}
+
+session_button_rect :: proc(width, height: u32) -> (x, y, w, h: f32) {
+	w = 360
+	h = 88
+	x = max((f32(width) - w) * 0.5, 0)
+	y = max((f32(height) - h) * 0.5, 0)
+	return
+}
+
+gui_button_hit :: proc(gui: ^GUI, window: ^sdl.Window, mx, my: f32) -> bool {
+	if gui.button_w <= 0 || gui.button_h <= 0 {
+		return false
+	}
+	px, py, ok := mouse_to_pixels(window, mx, my)
+	if !ok {
+		return false
+	}
+	return px >= gui.button_x && py >= gui.button_y && px < gui.button_x + gui.button_w && py < gui.button_y + gui.button_h
+}
+
+@(private = "file")
+append_session_button :: proc(vertices: ^[dynamic]GUIVertex, label: string, x, y, w, h: f32) {
+	append_gui_quad(vertices, x, y, w, h, {0.24, 0.38, 0.58, 1})
+	text_w := f32(easy_font.width(label)) * GUI_FONT_SCALE
+	text_h := f32(easy_font.height(label)) * GUI_FONT_SCALE
+	append_gui_text(vertices, x + (w - text_w) * 0.5, y + (h - text_h) * 0.5, label, GUI_FONT_SCALE)
 }
 
 @(private = "file")
