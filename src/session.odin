@@ -26,11 +26,14 @@ SESSION_MAGIC :: u32le(0x31565543)
 LOBBY_PING_INTERVAL :: 5 * time.Second
 SESSION_ID_FILE :: "session.id"
 MAX_DATAGRAM :: 1200
-MAX_CHARACTERS :: 64
+MAX_CHARACTERS :: 12
 MAX_CHAR_ID_LEN :: 64
 MAX_CHAR_NAME_LEN :: 64
+MAX_CHAR_TYPE_LEN :: 32
+MAX_CHAR_INFO_LEN :: 64
 MAX_ALIAS_LEN :: 64
 MAX_PROOF_LEN :: 256
+CHAR_LIST_VISIBLE_ROWS :: 4
 
 PLATFORM_MOCK :: u8(1)
 
@@ -44,6 +47,8 @@ NET_KIND_AUTH_OK :: u8(7)
 NET_KIND_AUTH_FAIL :: u8(8)
 NET_KIND_CHAR_LIST_REQ :: u8(9)
 NET_KIND_CHAR_LIST :: u8(10)
+NET_KIND_CHAR_CREATE :: u8(11)
+NET_KIND_CHAR_CREATE_FAIL :: u8(12)
 
 NetDatagram :: struct {
 	magic:      u32le,
@@ -77,34 +82,40 @@ SessionScreen :: enum {
 CharacterSummary :: struct {
 	id:   string,
 	name: string,
+	type: string,
+	info: string,
 }
 
 ClientSession :: struct {
-	socket:          net.UDP_Socket,
-	open:            bool,
-	screen:          SessionScreen,
-	awaiting:        bool,
-	awaiting_auth:   bool,
-	awaiting_chars:  bool,
-	authenticated:   bool,
-	recv_warned:     bool,
-	have_status:     bool,
-	have_characters: bool,
-	session_id:      u32,
-	ping_seq:        u32,
-	ping_nonce:      u32,
-	ping_sent_ms:    u32le,
-	latency_ms:      int,
-	population:      u32,
-	epoch:           time.Time,
-	last_ping:       time.Time,
-	ping_sent:       time.Time,
-	server:          net.Endpoint,
-	mock_alias:      string,
-	mock_proof:      string,
-	player_uuid:     string,
-	auth_error:      string,
-	characters:      [dynamic]CharacterSummary,
+	socket:           net.UDP_Socket,
+	open:             bool,
+	screen:           SessionScreen,
+	awaiting:         bool,
+	awaiting_auth:    bool,
+	awaiting_chars:   bool,
+	awaiting_create:  bool,
+	authenticated:    bool,
+	recv_warned:      bool,
+	have_status:      bool,
+	have_characters:  bool,
+	session_id:       u32,
+	ping_seq:         u32,
+	ping_nonce:       u32,
+	ping_sent_ms:     u32le,
+	latency_ms:       int,
+	population:       u32,
+	char_selected:    int, // 0..n-1 characters, n = CREATE NEW when shown; -1 none
+	char_scroll:      int,
+	epoch:            time.Time,
+	last_ping:        time.Time,
+	ping_sent:        time.Time,
+	server:           net.Endpoint,
+	mock_alias:       string,
+	mock_proof:       string,
+	player_uuid:      string,
+	auth_error:       string,
+	create_error:     string,
+	characters:       [dynamic]CharacterSummary,
 }
 
 init_session :: proc(apd: ^AppData) -> (apr: AppResultType) {
@@ -226,7 +237,7 @@ recv_session :: proc(session: ^ClientSession) {
 			pkt: NetDatagram
 			mem.copy(&pkt, &buf[0], size_of(NetDatagram))
 			handle_lease_packet(session, pkt)
-		case NET_KIND_AUTH_OK, NET_KIND_AUTH_FAIL, NET_KIND_CHAR_LIST:
+		case NET_KIND_AUTH_OK, NET_KIND_AUTH_FAIL, NET_KIND_CHAR_LIST, NET_KIND_CHAR_CREATE_FAIL:
 			handle_envelope(session, buf[:n])
 		}
 	}
@@ -325,8 +336,64 @@ handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
 		clear_characters(session)
 		session.characters = chars
 		session.awaiting_chars = false
+		session.awaiting_create = false
 		session.have_characters = true
+		delete(session.create_error)
+		session.create_error = ""
+		session_clamp_character_selection(session)
 		clog.info("Character list received, count", len(session.characters))
+	case NET_KIND_CHAR_CREATE_FAIL:
+		if len(body) < 1 {
+			return
+		}
+		reason_len := int(body[0])
+		if reason_len < 0 || 1 + reason_len != len(body) {
+			return
+		}
+		reason := string(body[1:1 + reason_len])
+		session.awaiting_create = false
+		delete(session.create_error)
+		session.create_error = strings.clone(reason)
+		clog.error("Character create failed:", reason)
+	}
+}
+
+session_can_create_character :: proc(session: ^ClientSession) -> bool {
+	return session.have_characters && len(session.characters) < MAX_CHARACTERS
+}
+
+session_create_row_index :: proc(session: ^ClientSession) -> int {
+	if !session_can_create_character(session) {
+		return -1
+	}
+	return len(session.characters)
+}
+
+session_list_entry_count :: proc(session: ^ClientSession) -> int {
+	n := len(session.characters)
+	if session_can_create_character(session) {
+		n += 1
+	}
+	return n
+}
+
+session_request_create_character :: proc(session: ^ClientSession) {
+	if !session.authenticated || !session.have_characters {
+		return
+	}
+	if !session_can_create_character(session) {
+		delete(session.create_error)
+		session.create_error = strings.clone("character limit reached")
+		return
+	}
+	if session.awaiting_create {
+		return
+	}
+	if send_char_create(session) {
+		session.awaiting_create = true
+		delete(session.create_error)
+		session.create_error = ""
+		clog.debug("Sent character create")
 	}
 }
 
@@ -356,6 +423,11 @@ send_char_list_req :: proc(session: ^ClientSession) -> bool {
 }
 
 @(private = "file")
+send_char_create :: proc(session: ^ClientSession) -> bool {
+	return send_envelope(session, NET_KIND_CHAR_CREATE, nil)
+}
+
+@(private = "file")
 decode_char_list :: proc(body: []u8) -> (chars: [dynamic]CharacterSummary, ok: bool) {
 	if len(body) < 2 {
 		return {}, false
@@ -367,18 +439,24 @@ decode_char_list :: proc(body: []u8) -> (chars: [dynamic]CharacterSummary, ok: b
 	chars = make([dynamic]CharacterSummary)
 	offset := 2
 	for i := 0; i < count; i += 1 {
-		if offset + 4 > len(body) {
+		if offset + 8 > len(body) {
 			clear_character_slice(&chars)
 			return {}, false
 		}
 		id_len := int(u16le_from(body[offset:offset + 2]))
 		name_len := int(u16le_from(body[offset + 2:offset + 4]))
-		offset += 4
+		type_len := int(u16le_from(body[offset + 4:offset + 6]))
+		info_len := int(u16le_from(body[offset + 6:offset + 8]))
+		offset += 8
 		if id_len <= 0 ||
-		   name_len < 0 ||
+		   name_len <= 0 ||
+		   type_len < 0 ||
+		   info_len < 0 ||
 		   id_len > MAX_CHAR_ID_LEN ||
 		   name_len > MAX_CHAR_NAME_LEN ||
-		   offset + id_len + name_len > len(body) {
+		   type_len > MAX_CHAR_TYPE_LEN ||
+		   info_len > MAX_CHAR_INFO_LEN ||
+		   offset + id_len + name_len + type_len + info_len > len(body) {
 			clear_character_slice(&chars)
 			return {}, false
 		}
@@ -386,7 +464,11 @@ decode_char_list :: proc(body: []u8) -> (chars: [dynamic]CharacterSummary, ok: b
 		offset += id_len
 		name := strings.clone(string(body[offset:offset + name_len]))
 		offset += name_len
-		append(&chars, CharacterSummary{id = id, name = name})
+		char_type := strings.clone(string(body[offset:offset + type_len]))
+		offset += type_len
+		info := strings.clone(string(body[offset:offset + info_len]))
+		offset += info_len
+		append(&chars, CharacterSummary{id = id, name = name, type = char_type, info = info})
 	}
 	if offset != len(body) {
 		clear_character_slice(&chars)
@@ -521,12 +603,17 @@ reset_lobby_state :: proc(session: ^ClientSession) {
 clear_identity_state :: proc(session: ^ClientSession) {
 	session.awaiting_auth = false
 	session.awaiting_chars = false
+	session.awaiting_create = false
 	session.authenticated = false
 	session.have_characters = false
+	session.char_selected = -1
+	session.char_scroll = 0
 	delete(session.player_uuid)
 	session.player_uuid = ""
 	delete(session.auth_error)
 	session.auth_error = ""
+	delete(session.create_error)
+	session.create_error = ""
 	clear_characters(session)
 }
 
@@ -540,8 +627,29 @@ clear_character_slice :: proc(chars: ^[dynamic]CharacterSummary) {
 	for ch in chars^ {
 		delete(ch.id)
 		delete(ch.name)
+		delete(ch.type)
+		delete(ch.info)
 	}
 	clear(chars)
+}
+
+session_clamp_character_selection :: proc(session: ^ClientSession) {
+	entries := session_list_entry_count(session)
+	if entries <= 0 {
+		session.char_selected = -1
+		session.char_scroll = 0
+		return
+	}
+	if session.char_selected < 0 || session.char_selected >= entries {
+		session.char_selected = 0
+	}
+	max_scroll := max(0, entries - CHAR_LIST_VISIBLE_ROWS)
+	if session.char_scroll < 0 {
+		session.char_scroll = 0
+	}
+	if session.char_scroll > max_scroll {
+		session.char_scroll = max_scroll
+	}
 }
 
 @(private = "file")

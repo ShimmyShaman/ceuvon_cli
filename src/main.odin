@@ -160,9 +160,17 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 			}
 		case .MOUSE_BUTTON_DOWN:
 			if event.button.button == sdl.BUTTON_LEFT && event.button.down {
+				if apd.session.screen == .Lobby &&
+				   gui_handle_lobby_click(&apd.gui, &apd.session, apd.window, event.button.x, event.button.y) {
+					continue
+				}
 				if gui_button_hit(&apd.gui, apd.window, event.button.x, event.button.y) {
 					session_on_button(&apd.session)
 				}
+			}
+		case .MOUSE_WHEEL:
+			if apd.session.screen == .Lobby {
+				gui_handle_lobby_wheel(&apd.session, event.wheel.y)
 			}
 		}
 	}

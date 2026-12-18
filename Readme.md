@@ -10,7 +10,7 @@ The server is being developed in a seperate repository at "C:\dev\ceuavon_srv"
 
 ## Lobby mock identity
 
-After **Begin**, the client authenticates with a mock platform alias and requests the server character list (empty until create exists).
+After **Begin**, the client authenticates with a mock platform alias and shows the lobby character list (concept v4): name, `TYPE:`, `INFO:`, plus a selectable **CREATE NEW** row (hidden at the server 12-character cap). Select the create row, then press the button.
 
 ```text
 py -3 build.py --mock-id=adam
