@@ -1,5 +1,16 @@
 bin/
 
+# Native MSVC / linker intermediates (written next to sources by build.py)
+native/*.obj
+native/*.lib
+native/*.exp
+native/*.pdb
+native/*.ilk
+native/*.dll
+
+# FSL codegen (rebuilt by build.py into native/shaders/generated)
+native/shaders/generated/
+
 # Images
 *.png
 *.apng
