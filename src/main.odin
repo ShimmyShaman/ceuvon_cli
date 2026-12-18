@@ -36,6 +36,8 @@ init_app :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		}
 	}
 	clog.info("Initializing ceuvon...")
+	apd.config = parse_client_config()
+	clog.info("Mock identity:", MOCK_ALIAS_PREFIX, apd.config.mock_id)
 	init_graphics(apd) or_return
 	init_audio()
 	init_world(apd) or_return
@@ -48,6 +50,7 @@ init_app :: proc(apd: ^AppData) -> (apr: AppResultType) {
 destroy_app :: proc(apd: ^AppData) {
 	clog.info("Destroying ceuvon...")
 	destroy_session(&apd.session)
+	destroy_client_config(&apd.config)
 	destroy_audio()
 	destroy_world(&apd.world)
 	destroy_gui(&apd.gui)

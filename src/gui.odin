@@ -44,7 +44,7 @@ GUI :: struct {
 
 init_gui :: proc(gui: ^GUI) -> (apr: AppResultType) {
 	gui.vertices = make([dynamic]GUIVertex, 0, GUI_MAX_VERTICES)
-	clog.info("2D GUI ready. FPS counter is in the top right. Lobby population is in the bottom left.")
+	clog.info("2D GUI ready. FPS / lobby status / character list overlays are enabled.")
 	return
 }
 
@@ -96,6 +96,7 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 	append_session_button(&gui.vertices, session_button_label(session), x, y, w, h)
 	if lobby {
 		append_lobby_status(&gui.vertices, session, width, height)
+		append_character_list(&gui.vertices, session, width, height)
 	}
 }
 
@@ -167,6 +168,78 @@ append_lobby_status :: proc(vertices: ^[dynamic]GUIVertex, session: ^ClientSessi
 	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, {0.05, 0.06, 0.08, 0.82})
 	append_gui_text(vertices, text_x, text_y, population_label, scale)
 	append_gui_text(vertices, text_x, text_y + line_h, latency_label, scale)
+}
+
+@(private = "file")
+append_character_list :: proc(vertices: ^[dynamic]GUIVertex, session: ^ClientSession, width, height: u32) {
+	scale := GUI_STATUS_SCALE
+	title := "Characters"
+	status: string
+	status_buf: [96]u8
+	if session.auth_error != "" {
+		status = fmt.bprintf(status_buf[:], "Auth failed: %s", session.auth_error)
+	} else if session.awaiting_auth {
+		status = "Authenticating..."
+	} else if session.awaiting_chars {
+		status = "Loading characters..."
+	} else if !session.authenticated {
+		status = "Waiting for auth"
+	} else if !session.have_characters {
+		status = "No character list"
+	} else if len(session.characters) == 0 {
+		status = "No characters"
+	} else {
+		status = ""
+	}
+
+	line_count := 1
+	if status != "" {
+		line_count += 1
+	} else {
+		line_count += len(session.characters)
+	}
+	if session.player_uuid != "" {
+		line_count += 1
+	}
+
+	title_h := f32(easy_font.height(title)) * scale
+	line_h := title_h
+	text_w := f32(easy_font.width(title)) * scale
+	if status != "" {
+		text_w = max(text_w, f32(easy_font.width(status)) * scale)
+	}
+	for ch in session.characters {
+		text_w = max(text_w, f32(easy_font.width(ch.name)) * scale)
+	}
+	uuid_label_buf: [80]u8
+	uuid_label: string
+	if session.player_uuid != "" {
+		uuid_label = fmt.bprintf(uuid_label_buf[:], "id %s", session.player_uuid)
+		text_w = max(text_w, f32(easy_font.width(uuid_label)) * scale)
+	}
+
+	panel_w := text_w + GUI_STATUS_PAD * 2
+	panel_h := line_h * f32(line_count) + GUI_STATUS_PAD * 2
+	panel_x := max(f32(0), f32(width) - GUI_MARGIN - panel_w)
+	panel_y := max(f32(0), (f32(height) - panel_h) * 0.5)
+	text_x := panel_x + GUI_STATUS_PAD
+	text_y := panel_y + GUI_STATUS_PAD
+
+	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, {0.05, 0.06, 0.08, 0.82})
+	append_gui_text(vertices, text_x, text_y, title, scale)
+	row := f32(1)
+	if uuid_label != "" {
+		append_gui_text(vertices, text_x, text_y + line_h * row, uuid_label, scale)
+		row += 1
+	}
+	if status != "" {
+		append_gui_text(vertices, text_x, text_y + line_h * row, status, scale)
+		return
+	}
+	for ch in session.characters {
+		append_gui_text(vertices, text_x, text_y + line_h * row, ch.name, scale)
+		row += 1
+	}
 }
 
 @(private = "file")

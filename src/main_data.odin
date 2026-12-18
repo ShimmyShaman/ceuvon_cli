@@ -9,6 +9,7 @@ AppData :: struct {
 	world:   World,
 	gui:     GUI,
 	gt:      GameTime,
+	config:  ClientConfig,
 	session: ClientSession,
 }
 

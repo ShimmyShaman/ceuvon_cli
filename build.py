@@ -200,7 +200,7 @@ def build_src():
     return True
 
 
-def run_exe():
+def run_exe(extra_args):
     current_dir = os.getcwd()
     os.chdir(BIN_DIR)
     subprocess.run(
@@ -208,7 +208,7 @@ def run_exe():
         check=False,
         capture_output=True,
     )
-    result = subprocess.run([BIN_NAME])
+    result = subprocess.run([BIN_NAME, *extra_args])
     os.chdir(current_dir)
     banner("Application Close")
     return result.returncode == 0
@@ -225,7 +225,8 @@ def main():
         return 1
     if "--build-only" in sys.argv[1:]:
         return 0
-    if not run_exe():
+    forward = [a for a in sys.argv[1:] if a != "--build-only"]
+    if not run_exe(forward):
         return 1
     return 0
 

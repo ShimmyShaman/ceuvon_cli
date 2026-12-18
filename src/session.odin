@@ -4,6 +4,7 @@ import "core:crypto"
 import "core:mem"
 import "core:net"
 import "core:os"
+import "core:strings"
 import "core:time"
 
 import clog "logging"
@@ -16,17 +17,33 @@ import clog "logging"
 // PING and PONG nonce is the per-ping uid. A pong echoes that uid and the client send time.
 // Population is the number of sessions still inside the server lease, including this client.
 // Latency is how long that pong took.
+//
+// AUTH / character list use a separate envelope with the same magic:
+//   magic | kind | pad[3] | session_id u32 | body_len u32 | body[body_len]
 
 SESSION_PORT :: 47821
 SESSION_MAGIC :: u32le(0x31565543)
 LOBBY_PING_INTERVAL :: 5 * time.Second
 SESSION_ID_FILE :: "session.id"
+MAX_DATAGRAM :: 1200
+MAX_CHARACTERS :: 64
+MAX_CHAR_ID_LEN :: 64
+MAX_CHAR_NAME_LEN :: 64
+MAX_ALIAS_LEN :: 64
+MAX_PROOF_LEN :: 256
+
+PLATFORM_MOCK :: u8(1)
 
 NET_KIND_CONNECT :: u8(1)
 NET_KIND_CONFIRM :: u8(2)
 NET_KIND_DISCONNECT :: u8(3)
 NET_KIND_PING :: u8(4)
 NET_KIND_PONG :: u8(5)
+NET_KIND_AUTH :: u8(6)
+NET_KIND_AUTH_OK :: u8(7)
+NET_KIND_AUTH_FAIL :: u8(8)
+NET_KIND_CHAR_LIST_REQ :: u8(9)
+NET_KIND_CHAR_LIST :: u8(10)
 
 NetDatagram :: struct {
 	magic:      u32le,
@@ -37,34 +54,57 @@ NetDatagram :: struct {
 	population: u32le,
 }
 
+NetEnvelope :: struct {
+	magic:      u32le,
+	kind:       u8,
+	_pad:       [3]u8,
+	session_id: u32le,
+	body_len:   u32le,
+}
+
 #assert(size_of(NetDatagram) == 20)
 #assert(offset_of(NetDatagram, kind) == 4)
 #assert(offset_of(NetDatagram, nonce) == 8)
 #assert(offset_of(NetDatagram, sent_ms) == 12)
 #assert(offset_of(NetDatagram, population) == 16)
+#assert(size_of(NetEnvelope) == 16)
 
 SessionScreen :: enum {
 	Connect,
 	Lobby,
 }
 
+CharacterSummary :: struct {
+	id:   string,
+	name: string,
+}
+
 ClientSession :: struct {
-	socket:       net.UDP_Socket,
-	open:         bool,
-	screen:       SessionScreen,
-	awaiting:     bool,
-	recv_warned:  bool,
-	have_status:  bool,
-	session_id:   u32,
-	ping_seq:     u32,
-	ping_nonce:   u32,
-	ping_sent_ms: u32le,
-	latency_ms:   int,
-	population:   u32,
-	epoch:        time.Time,
-	last_ping:    time.Time,
-	ping_sent:    time.Time,
-	server:       net.Endpoint,
+	socket:          net.UDP_Socket,
+	open:            bool,
+	screen:          SessionScreen,
+	awaiting:        bool,
+	awaiting_auth:   bool,
+	awaiting_chars:  bool,
+	authenticated:   bool,
+	recv_warned:     bool,
+	have_status:     bool,
+	have_characters: bool,
+	session_id:      u32,
+	ping_seq:        u32,
+	ping_nonce:      u32,
+	ping_sent_ms:    u32le,
+	latency_ms:      int,
+	population:      u32,
+	epoch:           time.Time,
+	last_ping:       time.Time,
+	ping_sent:       time.Time,
+	server:          net.Endpoint,
+	mock_alias:      string,
+	mock_proof:      string,
+	player_uuid:     string,
+	auth_error:      string,
+	characters:      [dynamic]CharacterSummary,
 }
 
 init_session :: proc(apd: ^AppData) -> (apr: AppResultType) {
@@ -91,16 +131,29 @@ init_session :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		address = net.IP4_Loopback,
 		port = SESSION_PORT,
 	}
-	clog.debug("UDP client ready for 127.0.0.1 port", SESSION_PORT, "session", apd.session.session_id)
+	apd.session.mock_alias = mock_platform_alias(apd.config)
+	apd.session.mock_proof = strings.clone(apd.config.mock_proof)
+	apd.session.characters = make([dynamic]CharacterSummary)
+	clog.debug(
+		"UDP client ready for 127.0.0.1 port",
+		SESSION_PORT,
+		"session",
+		apd.session.session_id,
+		"mock",
+		apd.session.mock_alias,
+	)
 	return
 }
 
 destroy_session :: proc(session: ^ClientSession) {
-	if !session.open {
-		return
+	clear_identity_state(session)
+	delete(session.mock_alias)
+	delete(session.mock_proof)
+	delete(session.characters)
+	if session.open {
+		net.close(session.socket)
+		session.open = false
 	}
-	net.close(session.socket)
-	session.open = false
 }
 
 session_button_label :: proc(session: ^ClientSession) -> string {
@@ -125,9 +178,8 @@ session_on_button :: proc(session: ^ClientSession) {
 		}
 	case .Lobby:
 		if send_session(session, NET_KIND_DISCONNECT, session.session_id, 0) {
-			session.awaiting = false
+			reset_lobby_state(session)
 			session.screen = .Connect
-			session.have_status = false
 			clog.debug("Sent disconnect, session", session.session_id)
 		}
 	}
@@ -138,7 +190,6 @@ poll_session :: proc(session: ^ClientSession) {
 		return
 	}
 
-	// Read before and after the ping so a fast reply is timed in this poll, not one frame later.
 	recv_session(session)
 	send_lobby_ping(session)
 	recv_session(session)
@@ -146,7 +197,7 @@ poll_session :: proc(session: ^ClientSession) {
 
 @(private = "file")
 recv_session :: proc(session: ^ClientSession) {
-	buf: [256]u8
+	buf: [MAX_DATAGRAM]u8
 	for {
 		n, _, err := net.recv_udp(session.socket, buf[:])
 		if err != nil {
@@ -156,41 +207,192 @@ recv_session :: proc(session: ^ClientSession) {
 			}
 			return
 		}
-		if n < size_of(NetDatagram) {
+		if n < size_of(NetEnvelope) {
 			continue
 		}
 
-		pkt: NetDatagram
-		mem.copy(&pkt, &buf[0], size_of(NetDatagram))
-		if pkt.magic != SESSION_MAGIC {
+		magic: u32le
+		mem.copy(&magic, &buf[0], 4)
+		if magic != SESSION_MAGIC {
 			continue
 		}
 
-		switch pkt.kind {
-		case NET_KIND_CONFIRM:
-			if !session.awaiting || pkt.nonce != u32le(session.session_id) {
+		kind := buf[4]
+		switch kind {
+		case NET_KIND_CONFIRM, NET_KIND_PONG:
+			if n < size_of(NetDatagram) {
 				continue
 			}
-			session.awaiting = false
-			session.screen = .Lobby
-			session.last_ping = {}
-			session.ping_nonce = 0
-			session.have_status = false
-			clog.debug("Server confirmed the session, id", session.session_id)
-		case NET_KIND_PONG:
-			if session.screen != .Lobby || pkt.nonce != u32le(session.ping_nonce) || pkt.sent_ms != session.ping_sent_ms {
-				continue
-			}
-			ms := time.duration_milliseconds(time.since(session.ping_sent))
-			if ms < 0 {
-				continue
-			}
-			session.latency_ms = int(ms + 0.5)
-			session.population = u32(pkt.population)
-			session.have_status = true
-			clog.debug("Lobby ping", session.latency_ms, "ms,", session.population, "users")
+			pkt: NetDatagram
+			mem.copy(&pkt, &buf[0], size_of(NetDatagram))
+			handle_lease_packet(session, pkt)
+		case NET_KIND_AUTH_OK, NET_KIND_AUTH_FAIL, NET_KIND_CHAR_LIST:
+			handle_envelope(session, buf[:n])
 		}
 	}
+}
+
+@(private = "file")
+handle_lease_packet :: proc(session: ^ClientSession, pkt: NetDatagram) {
+	switch pkt.kind {
+	case NET_KIND_CONFIRM:
+		if !session.awaiting || pkt.nonce != u32le(session.session_id) {
+			return
+		}
+		session.awaiting = false
+		session.screen = .Lobby
+		session.last_ping = {}
+		session.ping_nonce = 0
+		session.have_status = false
+		clear_identity_state(session)
+		clog.debug("Server confirmed the session, id", session.session_id)
+		if send_auth(session) {
+			session.awaiting_auth = true
+			clog.debug("Sent mock AUTH for", session.mock_alias)
+		}
+	case NET_KIND_PONG:
+		if session.screen != .Lobby || pkt.nonce != u32le(session.ping_nonce) || pkt.sent_ms != session.ping_sent_ms {
+			return
+		}
+		ms := time.duration_milliseconds(time.since(session.ping_sent))
+		if ms < 0 {
+			return
+		}
+		session.latency_ms = int(ms + 0.5)
+		session.population = u32(pkt.population)
+		session.have_status = true
+		clog.debug("Lobby ping", session.latency_ms, "ms,", session.population, "users")
+	}
+}
+
+@(private = "file")
+handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
+	env: NetEnvelope
+	mem.copy(&env, &raw[0], size_of(NetEnvelope))
+	body_len := int(env.body_len)
+	if body_len < 0 || size_of(NetEnvelope) + body_len != len(raw) {
+		return
+	}
+	if u32(env.session_id) != session.session_id {
+		return
+	}
+	body := raw[size_of(NetEnvelope):]
+
+	switch env.kind {
+	case NET_KIND_AUTH_OK:
+		if !session.awaiting_auth || len(body) < 1 {
+			return
+		}
+		uuid_len := int(body[0])
+		if uuid_len <= 0 || 1 + uuid_len != len(body) {
+			return
+		}
+		delete(session.player_uuid)
+		session.player_uuid = strings.clone(string(body[1:1 + uuid_len]))
+		session.awaiting_auth = false
+		session.authenticated = true
+		delete(session.auth_error)
+		session.auth_error = ""
+		clog.info("Authenticated as Ceuvon player", session.player_uuid)
+		if send_char_list_req(session) {
+			session.awaiting_chars = true
+			clog.debug("Requested character list")
+		}
+	case NET_KIND_AUTH_FAIL:
+		if len(body) < 1 {
+			return
+		}
+		reason_len := int(body[0])
+		if reason_len < 0 || 1 + reason_len != len(body) {
+			return
+		}
+		reason := string(body[1:1 + reason_len])
+		session.awaiting_auth = false
+		session.awaiting_chars = false
+		session.authenticated = false
+		delete(session.auth_error)
+		session.auth_error = strings.clone(reason)
+		clog.error("AUTH failed:", reason)
+	case NET_KIND_CHAR_LIST:
+		if !session.authenticated {
+			return
+		}
+		chars, ok := decode_char_list(body)
+		if !ok {
+			clog.error("Bad character list payload")
+			return
+		}
+		clear_characters(session)
+		session.characters = chars
+		session.awaiting_chars = false
+		session.have_characters = true
+		clog.info("Character list received, count", len(session.characters))
+	}
+}
+
+@(private = "file")
+send_auth :: proc(session: ^ClientSession) -> bool {
+	alias := session.mock_alias
+	proof := session.mock_proof
+	if len(alias) == 0 ||
+	   len(alias) > MAX_ALIAS_LEN ||
+	   len(proof) == 0 ||
+	   len(proof) > MAX_PROOF_LEN {
+		clog.error("Mock identity is invalid")
+		return false
+	}
+	body: [5 + MAX_ALIAS_LEN + MAX_PROOF_LEN]u8
+	body[0] = PLATFORM_MOCK
+	u16le_to(body[1:3], u16(len(alias)))
+	u16le_to(body[3:5], u16(len(proof)))
+	copy(body[5:], transmute([]u8)alias)
+	copy(body[5 + len(alias):], transmute([]u8)proof)
+	return send_envelope(session, NET_KIND_AUTH, body[:5 + len(alias) + len(proof)])
+}
+
+@(private = "file")
+send_char_list_req :: proc(session: ^ClientSession) -> bool {
+	return send_envelope(session, NET_KIND_CHAR_LIST_REQ, nil)
+}
+
+@(private = "file")
+decode_char_list :: proc(body: []u8) -> (chars: [dynamic]CharacterSummary, ok: bool) {
+	if len(body) < 2 {
+		return {}, false
+	}
+	count := int(u16le_from(body[0:2]))
+	if count < 0 || count > MAX_CHARACTERS {
+		return {}, false
+	}
+	chars = make([dynamic]CharacterSummary)
+	offset := 2
+	for i := 0; i < count; i += 1 {
+		if offset + 4 > len(body) {
+			clear_character_slice(&chars)
+			return {}, false
+		}
+		id_len := int(u16le_from(body[offset:offset + 2]))
+		name_len := int(u16le_from(body[offset + 2:offset + 4]))
+		offset += 4
+		if id_len <= 0 ||
+		   name_len < 0 ||
+		   id_len > MAX_CHAR_ID_LEN ||
+		   name_len > MAX_CHAR_NAME_LEN ||
+		   offset + id_len + name_len > len(body) {
+			clear_character_slice(&chars)
+			return {}, false
+		}
+		id := strings.clone(string(body[offset:offset + id_len]))
+		offset += id_len
+		name := strings.clone(string(body[offset:offset + name_len]))
+		offset += name_len
+		append(&chars, CharacterSummary{id = id, name = name})
+	}
+	if offset != len(body) {
+		clear_character_slice(&chars)
+		return {}, false
+	}
+	return chars, true
 }
 
 @(private = "file")
@@ -275,4 +477,82 @@ send_session :: proc(session: ^ClientSession, kind: u8, nonce: u32, sent_ms: u32
 		return false
 	}
 	return true
+}
+
+@(private = "file")
+send_envelope :: proc(session: ^ClientSession, kind: u8, body: []u8) -> bool {
+	if !session.open {
+		clog.error("UDP socket is not open")
+		return false
+	}
+	body_len := len(body)
+	if size_of(NetEnvelope) + body_len > MAX_DATAGRAM {
+		clog.error("Envelope too large")
+		return false
+	}
+	buf: [MAX_DATAGRAM]u8
+	env := NetEnvelope{
+		magic = SESSION_MAGIC,
+		kind = kind,
+		session_id = u32le(session.session_id),
+		body_len = u32le(u32(body_len)),
+	}
+	mem.copy(&buf[0], &env, size_of(NetEnvelope))
+	if body_len > 0 {
+		copy(buf[size_of(NetEnvelope):], body)
+	}
+	n := size_of(NetEnvelope) + body_len
+	sent, err := net.send_udp(session.socket, buf[:n], session.server)
+	if err != nil || sent != n {
+		clog.error("UDP send failed:", err)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+reset_lobby_state :: proc(session: ^ClientSession) {
+	session.awaiting = false
+	session.have_status = false
+	clear_identity_state(session)
+}
+
+@(private = "file")
+clear_identity_state :: proc(session: ^ClientSession) {
+	session.awaiting_auth = false
+	session.awaiting_chars = false
+	session.authenticated = false
+	session.have_characters = false
+	delete(session.player_uuid)
+	session.player_uuid = ""
+	delete(session.auth_error)
+	session.auth_error = ""
+	clear_characters(session)
+}
+
+@(private = "file")
+clear_characters :: proc(session: ^ClientSession) {
+	clear_character_slice(&session.characters)
+}
+
+@(private = "file")
+clear_character_slice :: proc(chars: ^[dynamic]CharacterSummary) {
+	for ch in chars^ {
+		delete(ch.id)
+		delete(ch.name)
+	}
+	clear(chars)
+}
+
+@(private = "file")
+u16le_from :: proc(b: []u8) -> u16le {
+	v: u16le
+	mem.copy(&v, raw_data(b), 2)
+	return v
+}
+
+@(private = "file")
+u16le_to :: proc(b: []u8, v: u16) {
+	le := u16le(v)
+	mem.copy(raw_data(b), &le, 2)
 }

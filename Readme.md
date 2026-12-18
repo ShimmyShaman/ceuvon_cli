@@ -8,6 +8,17 @@ The art style is stylized naturalistic RTS and Third-Person RPG with a medieval 
 
 The server is being developed in a seperate repository at "C:\dev\ceuavon_srv"
 
+## Lobby mock identity
+
+After **Begin**, the client authenticates with a mock platform alias and requests the server character list (empty until create exists).
+
+```text
+py -3 build.py --mock-id=adam
+py -3 build.py --mock-id=bea --mock-proof=ceuvon-mock
+```
+
+Defaults: `--mock-id=player`, `--mock-proof=ceuvon-mock` (must match the server). The UDP `session.id` file remains a connection lease only.
+
 ## Stack
 
 Odin owns the game and submits a frame. The Forge owns the device, shaders, passes, and presentation. The public Forge 1.64 tree is the PC / DirectX 12 runtime, which is why DirectX 12 is the first graphics API.
