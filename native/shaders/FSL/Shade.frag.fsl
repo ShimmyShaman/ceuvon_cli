@@ -1,0 +1,27 @@
+#include "Resources.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN(VSOutput In)
+{
+    INIT_MAIN;
+    float4 background = float4(15.0 / 255.0, 16.0 / 255.0, 20.0 / 255.0, 1.0);
+    uint2 pixel = uint2(In.Position.xy);
+    float4 raw = LoadTex2D(gVisibility, gPointSampler, pixel, 0);
+    uint triangleId = uint(round(raw.r * 255.0));
+    if (triangleId == 0u)
+    {
+        RETURN(background);
+    }
+
+    TriRecord record = gTriangles[triangleId - 1u];
+    float3 normal = normalize(mul(gScene.model, float4(record.normal.xyz, 0.0)).xyz);
+    float3 lightDir = normalize(float3(-0.4, 0.82, -0.32));
+    float3 lightColor = float3(1.0, 0.97, 0.92);
+    float lit = 0.28 + saturate(dot(normal, lightDir));
+    RETURN(float4(record.color.rgb * lit * lightColor, 1.0));
+}

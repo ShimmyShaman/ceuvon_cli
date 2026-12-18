@@ -1,0 +1,25 @@
+#include "Resources.h.fsl"
+
+STRUCT(VSInput)
+{
+    DATA(float2, Position, POSITION);
+    DATA(float4, Color, COLOR);
+};
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float4, Color, COLOR);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN(VSInput In)
+{
+    INIT_MAIN;
+    VSOutput Out;
+    float2 screen = max(gScene.screen.xy, float2(1.0, 1.0));
+    float2 ndc = float2((In.Position.x / screen.x) * 2.0 - 1.0, 1.0 - (In.Position.y / screen.y) * 2.0);
+    Out.Position = float4(ndc, 0.0, 1.0);
+    Out.Color = In.Color;
+    RETURN(Out);
+}

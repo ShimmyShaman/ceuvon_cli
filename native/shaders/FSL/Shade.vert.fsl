@@ -1,0 +1,16 @@
+#include "Resources.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN(SV_VertexID(uint) vertexId)
+{
+    INIT_MAIN;
+    VSOutput Out;
+    float2 corner = float2(float((vertexId << 1u) & 2u), float(vertexId & 2u));
+    Out.Position = float4(corner * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    RETURN(Out);
+}

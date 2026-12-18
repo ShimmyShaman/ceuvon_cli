@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:mem"
 
 import easy_font "vendor:stb/easy_font"
 import sdl "vendor:sdl3"
@@ -11,9 +10,6 @@ import clog "logging"
 
 // Immediate-mode 2D overlay drawn from render_frame after the 3D world.
 // The FPS counter is pinned to the top right.
-
-GUI_VERT_SPV_PATH := "shaders/gui.vert.spv"
-GUI_FRAG_SPV_PATH := "shaders/gui.frag.spv"
 
 GUI_FPS_INTERVAL :: f32(0.5)
 GUI_FONT_SCALE :: f32(3)
@@ -27,79 +23,32 @@ GUIVertex :: struct {
 	color:    [4]f32,
 }
 
-GUIUniforms :: struct {
-	screen: [4]f32,
-}
-
 #assert(size_of(GUIVertex) == 24)
 #assert(offset_of(GUIVertex, color) == 8)
-#assert(size_of(GUIUniforms) == 16)
 
 GUI :: struct {
-	pipeline:       ^sdl.GPUGraphicsPipeline,
-	vertex_buffer:  ^sdl.GPUBuffer,
-	transfer:       ^sdl.GPUTransferBuffer,
-	vertices:       [dynamic]GUIVertex,
-	displayed_fps:  f32,
-	sample_frames:  int,
-	sample_time:    f32,
-	pointer_down:   bool,
-	screen_w:       u32,
-	screen_h:       u32,
-	button_x:       f32,
-	button_y:       f32,
-	button_w:       f32,
-	button_h:       f32,
+	vertices:      [dynamic]GUIVertex,
+	displayed_fps: f32,
+	sample_frames: int,
+	sample_time:   f32,
+	pointer_down:  bool,
+	screen_w:      u32,
+	screen_h:      u32,
+	button_x:      f32,
+	button_y:      f32,
+	button_w:      f32,
+	button_h:      f32,
 }
 
-init_gui :: proc(gui: ^GUI, device: ^sdl.GPUDevice, window: ^sdl.Window) -> (apr: AppResultType) {
-	color_format := sdl.GetGPUSwapchainTextureFormat(device, window)
-	if color_format == .INVALID {
-		clog.error("Failed to read swapchain format for GUI:", sdl.GetError())
-		apr = .InitializationFailure
-		return
-	}
-
-	gui.pipeline = create_gui_pipeline(device, color_format) or_return
-
-	byte_size := GUI_MAX_VERTICES * size_of(GUIVertex)
-	gui.vertex_buffer = sdl.CreateGPUBuffer(device, {usage = {.VERTEX}, size = u32(byte_size)})
-	if gui.vertex_buffer == nil {
-		clog.error("Failed to create GUI vertex buffer:", sdl.GetError())
-		apr = .InitializationFailure
-		return
-	}
-
-	gui.transfer = sdl.CreateGPUTransferBuffer(device, {usage = .UPLOAD, size = u32(byte_size)})
-	if gui.transfer == nil {
-		clog.error("Failed to create GUI transfer buffer:", sdl.GetError())
-		apr = .InitializationFailure
-		return
-	}
-
+init_gui :: proc(gui: ^GUI) -> (apr: AppResultType) {
 	gui.vertices = make([dynamic]GUIVertex, 0, GUI_MAX_VERTICES)
 	clog.info("2D GUI ready. FPS counter is in the top right and refreshes every 0.5s.")
 	return
 }
 
-destroy_gui :: proc(gui: ^GUI, device: ^sdl.GPUDevice) {
+destroy_gui :: proc(gui: ^GUI) {
 	delete(gui.vertices)
 	gui.vertices = nil
-	if device == nil {
-		return
-	}
-	if gui.pipeline != nil {
-		sdl.ReleaseGPUGraphicsPipeline(device, gui.pipeline)
-		gui.pipeline = nil
-	}
-	if gui.vertex_buffer != nil {
-		sdl.ReleaseGPUBuffer(device, gui.vertex_buffer)
-		gui.vertex_buffer = nil
-	}
-	if gui.transfer != nil {
-		sdl.ReleaseGPUTransferBuffer(device, gui.transfer)
-		gui.transfer = nil
-	}
 }
 
 // Average the frames that landed in the current half-second window, then hold that number until the next window closes.
@@ -114,81 +63,19 @@ sample_gui_fps :: proc(gui: ^GUI, dt: f32) {
 	gui.sample_time = 0
 }
 
-render_gui :: proc(apd: ^AppData, command_buffer: ^sdl.GPUCommandBuffer, target: ^sdl.GPUTexture, width, height: u32) -> (apr: AppResultType) {
+prepare_gui :: proc(apd: ^AppData, width, height: u32) -> (apr: AppResultType) {
 	gui := &apd.gui
-	if gui.pipeline == nil || gui.vertex_buffer == nil || target == nil || width == 0 || height == 0 {
-		clog.error("GUI draw resources are missing")
-		apr = .RenderFailure
+	if width == 0 || height == 0 {
+		clear(&gui.vertices)
 		return
 	}
 
 	sample_gui_fps(gui, apd.gt.deltaf)
 	build_gui_vertices(gui, width, height, &apd.world, apd.gt.update_ms, apd.gt.render_ms, session_button_label(&apd.session))
-	if len(gui.vertices) == 0 {
-		return
-	}
 	if len(gui.vertices) > GUI_MAX_VERTICES {
 		clog.error("GUI vertex buffer is too small for this frame")
 		apr = .RenderFailure
-		return
 	}
-
-	byte_size := len(gui.vertices) * size_of(GUIVertex)
-	mapped := sdl.MapGPUTransferBuffer(apd.device, gui.transfer, true)
-	if mapped == nil {
-		clog.error("Failed to map GUI transfer buffer:", sdl.GetError())
-		apr = .RenderFailure
-		return
-	}
-	mem.copy(mapped, raw_data(gui.vertices), byte_size)
-	sdl.UnmapGPUTransferBuffer(apd.device, gui.transfer)
-
-	copy_pass := sdl.BeginGPUCopyPass(command_buffer)
-	if copy_pass == nil {
-		clog.error("Failed to begin GUI copy pass:", sdl.GetError())
-		apr = .RenderFailure
-		return
-	}
-	sdl.UploadToGPUBuffer(
-		copy_pass,
-		{transfer_buffer = gui.transfer},
-		{buffer = gui.vertex_buffer, size = u32(byte_size)},
-		true,
-	)
-	sdl.EndGPUCopyPass(copy_pass)
-
-	color := sdl.GPUColorTargetInfo{
-		texture = target,
-		load_op = .LOAD,
-		store_op = .STORE,
-	}
-	pass := sdl.BeginGPURenderPass(command_buffer, &color, 1, nil)
-	if pass == nil {
-		clog.error("Failed to begin GUI render pass:", sdl.GetError())
-		apr = .RenderFailure
-		return
-	}
-
-	sdl.BindGPUGraphicsPipeline(pass, gui.pipeline)
-	sdl.SetGPUViewport(pass, sdl.GPUViewport{
-		w = f32(width),
-		h = f32(height),
-		max_depth = 1,
-	})
-	sdl.SetGPUScissor(pass, sdl.Rect{
-		w = i32(width),
-		h = i32(height),
-	})
-
-	binding := sdl.GPUBufferBinding{buffer = gui.vertex_buffer}
-	sdl.BindGPUVertexBuffers(pass, 0, &binding, 1)
-
-	uniforms := GUIUniforms{
-		screen = {f32(width), f32(height), 0, 0},
-	}
-	sdl.PushGPUVertexUniformData(command_buffer, 0, &uniforms, u32(size_of(uniforms)))
-	sdl.DrawGPUPrimitives(pass, u32(len(gui.vertices)), 1, 0, 0)
-	sdl.EndGPURenderPass(pass)
 	return
 }
 
@@ -327,63 +214,4 @@ append_gui_quad :: proc(vertices: ^[dynamic]GUIVertex, x, y, w, h: f32, color: [
 	p3 := [2]f32{x, y + h}
 	append(vertices, GUIVertex{p0, color}, GUIVertex{p1, color}, GUIVertex{p2, color})
 	append(vertices, GUIVertex{p0, color}, GUIVertex{p2, color}, GUIVertex{p3, color})
-}
-
-@(private = "file")
-create_gui_pipeline :: proc(device: ^sdl.GPUDevice, color_format: sdl.GPUTextureFormat) -> (pipeline: ^sdl.GPUGraphicsPipeline, apr: AppResultType) {
-	vert := create_shader(device, GUI_VERT_SPV_PATH, .VERTEX, 0, 1) or_return
-	frag := create_shader(device, GUI_FRAG_SPV_PATH, .FRAGMENT, 0, 0) or_return
-	defer sdl.ReleaseGPUShader(device, vert)
-	defer sdl.ReleaseGPUShader(device, frag)
-
-	buffer_descs := [1]sdl.GPUVertexBufferDescription{{
-		pitch = u32(size_of(GUIVertex)),
-		input_rate = .VERTEX,
-	}}
-	attributes := [2]sdl.GPUVertexAttribute{
-		{format = .FLOAT2, offset = 0},
-		{location = 1, format = .FLOAT4, offset = u32(offset_of(GUIVertex, color))},
-	}
-	color_targets := [1]sdl.GPUColorTargetDescription{{
-		format = color_format,
-		blend_state = {
-			src_color_blendfactor = .SRC_ALPHA,
-			dst_color_blendfactor = .ONE_MINUS_SRC_ALPHA,
-			color_blend_op = .ADD,
-			src_alpha_blendfactor = .ONE,
-			dst_alpha_blendfactor = .ONE_MINUS_SRC_ALPHA,
-			alpha_blend_op = .ADD,
-			enable_blend = true,
-		},
-	}}
-
-	pipeline = sdl.CreateGPUGraphicsPipeline(device, {
-		vertex_shader = vert,
-		fragment_shader = frag,
-		vertex_input_state = {
-			vertex_buffer_descriptions = raw_data(buffer_descs[:]),
-			num_vertex_buffers = 1,
-			vertex_attributes = raw_data(attributes[:]),
-			num_vertex_attributes = 2,
-		},
-		primitive_type = .TRIANGLELIST,
-		rasterizer_state = {
-			fill_mode = .FILL,
-			cull_mode = .NONE,
-			front_face = .COUNTER_CLOCKWISE,
-		},
-		multisample_state = {
-			sample_count = ._1,
-		},
-		target_info = {
-			color_target_descriptions = raw_data(color_targets[:]),
-			num_color_targets = 1,
-		},
-	})
-	if pipeline == nil {
-		clog.error("Failed to create GUI pipeline:", sdl.GetError())
-		apr = .InitializationFailure
-		return
-	}
-	return
 }

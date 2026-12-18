@@ -1,5 +1,8 @@
 package main
 
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
 import "core:time"
 
 import sdl "vendor:sdl3"
@@ -26,11 +29,17 @@ main :: proc() {
 }
 
 init_app :: proc(apd: ^AppData) -> (apr: AppResultType) {
+	if len(os.args) > 0 {
+		exe_dir := filepath.dir(os.args[0])
+		if exe_dir != "" {
+			_ = os.set_working_directory(exe_dir)
+		}
+	}
 	clog.info("Initializing ceuvon...")
 	init_graphics(apd) or_return
 	init_audio()
 	init_world(apd) or_return
-	init_gui(&apd.gui, apd.device, apd.window) or_return
+	init_gui(&apd.gui) or_return
 	init_session(apd) or_return
 	clog.info("ceuvon initialized.")
 	return
@@ -40,8 +49,8 @@ destroy_app :: proc(apd: ^AppData) {
 	clog.info("Destroying ceuvon...")
 	destroy_session(&apd.session)
 	destroy_audio()
-	destroy_world(&apd.world, apd.window)
-	destroy_gui(&apd.gui, apd.device)
+	destroy_world(&apd.world)
+	destroy_gui(&apd.gui)
 	destroy_graphics(apd)
 	clog.info("ceuvon destroyed.")
 }
@@ -67,7 +76,12 @@ game_loop :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		poll_session(&apd.session)
 
 		update_mark := time.tick_now()
-		update_world(&apd.world, apd.gt, apd.window)
+		w, h: i32
+		aspect: f32 = 1280.0 / 720.0
+		if apd.window != nil && sdl.GetWindowSizeInPixels(apd.window, &w, &h) && h > 0 {
+			aspect = f32(w) / f32(h)
+		}
+		update_world(&apd.world, apd.gt, aspect)
 		update_dt := time.tick_since(update_mark)
 
 		render_mark := time.tick_now()
@@ -105,38 +119,24 @@ init_graphics :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		return
 	}
 
-	apd.device = sdl.CreateGPUDevice({.SPIRV}, true, nil)
-	if apd.device == nil {
-		clog.error("Failed to create GPU device:", sdl.GetError())
+	props := sdl.GetWindowProperties(apd.window)
+	hwnd := sdl.GetPointerProperty(props, sdl.PROP_WINDOW_WIN32_HWND_POINTER, nil)
+	pw, ph: i32
+	if !sdl.GetWindowSizeInPixels(apd.window, &pw, &ph) || pw <= 0 || ph <= 0 {
+		pw, ph = 1920, 1080
+	}
+	if ceuvon_render_init(hwnd, u32(pw), u32(ph)) == 0 {
+		clog.error("Failed to create The Forge renderer:", cstring_to_string(ceuvon_render_last_error()))
 		apr = .InitializationFailure
 		return
 	}
 
-	if !sdl.ClaimWindowForGPUDevice(apd.device, apd.window) {
-		clog.error("Failed to claim window for GPU device:", sdl.GetError())
-		apr = .InitializationFailure
-		return
-	}
-
-	if !sdl.SetGPUSwapchainParameters(apd.device, apd.window, .SDR, .VSYNC) {
-		clog.error("Failed to set swapchain parameters:", sdl.GetError())
-		apr = .InitializationFailure
-		return
-	}
-
-	clog.info("GPU device:", sdl.GetGPUDeviceDriver(apd.device))
+	clog.info("Renderer: The Forge, DirectX 12, hardware visibility buffer")
 	return
 }
 
 destroy_graphics :: proc(apd: ^AppData) {
-	if apd.device != nil {
-		_ = sdl.WaitForGPUIdle(apd.device)
-		if apd.window != nil {
-			sdl.ReleaseWindowFromGPUDevice(apd.device, apd.window)
-		}
-		sdl.DestroyGPUDevice(apd.device)
-		apd.device = nil
-	}
+	ceuvon_render_shutdown()
 	if apd.window != nil {
 		sdl.DestroyWindow(apd.window)
 		apd.window = nil
@@ -167,78 +167,25 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 }
 
 render_frame :: proc(apd: ^AppData) -> (apr: AppResultType) {
-	cmd := sdl.AcquireGPUCommandBuffer(apd.device)
-	if cmd == nil {
-		clog.error("Failed to acquire command buffer:", sdl.GetError())
+	w, h: i32
+	if apd.window == nil || !sdl.GetWindowSizeInPixels(apd.window, &w, &h) || w <= 0 || h <= 0 {
+		return
+	}
+
+	prepare_gui(apd, u32(w), u32(h)) or_return
+	gui := raw_data(apd.gui.vertices[:]) if len(apd.gui.vertices) > 0 else nil
+	view_proj := camera_view_proj(&apd.world.camera)
+	if ceuvon_render_frame(raw_data(&view_proj), raw_data(&apd.world.model), gui, u32(len(apd.gui.vertices)), u32(w), u32(h)) == 0 {
+		clog.error("Forge frame failed:", cstring_to_string(ceuvon_render_last_error()))
 		apr = .RenderFailure
-		return
-	}
-
-	swapchain: ^sdl.GPUTexture
-	width, height: u32
-	if !sdl.WaitAndAcquireGPUSwapchainTexture(cmd, apd.window, &swapchain, &width, &height) {
-		clog.error("Failed to acquire swapchain texture:", sdl.GetError())
-		_ = sdl.CancelGPUCommandBuffer(cmd)
-		apr = .RenderFailure
-		return
-	}
-
-	if swapchain == nil || width == 0 || height == 0 {
-		if !sdl.SubmitGPUCommandBuffer(cmd) {
-			clog.error("Failed to submit empty command buffer:", sdl.GetError())
-			apr = .RenderFailure
-		}
-		return
-	}
-
-	if err := ensure_world_depth(&apd.world, width, height); err != .Success {
-		_ = sdl.CancelGPUCommandBuffer(cmd)
-		apr = err
-		return
-	}
-
-	color := sdl.GPUColorTargetInfo{
-		texture = swapchain,
-		clear_color = {15.0 / 255.0, 16.0 / 255.0, 20.0 / 255.0, 1},
-		load_op = .CLEAR,
-		store_op = .STORE,
-		cycle = true,
-	}
-	depth := sdl.GPUDepthStencilTargetInfo{
-		texture = apd.world.depth_texture,
-		clear_depth = 1,
-		load_op = .CLEAR,
-		store_op = .DONT_CARE,
-		stencil_load_op = .DONT_CARE,
-		stencil_store_op = .DONT_CARE,
-		cycle = true,
-	}
-	pass := sdl.BeginGPURenderPass(cmd, &color, 1, &depth)
-	if pass == nil {
-		clog.error("Failed to begin render pass:", sdl.GetError())
-		_ = sdl.CancelGPUCommandBuffer(cmd)
-		apr = .RenderFailure
-		return
-	}
-
-	apr = render_world(&apd.world, cmd, pass, width, height)
-	sdl.EndGPURenderPass(pass)
-	if apr != .Success {
-		_ = sdl.CancelGPUCommandBuffer(cmd)
-		return
-	}
-
-	// 2D GUI after the 3D world. The FPS counter is the first element, top right.
-	apr = render_gui(apd, cmd, swapchain, width, height)
-	if apr != .Success {
-		_ = sdl.CancelGPUCommandBuffer(cmd)
-		return
-	}
-
-	if !sdl.SubmitGPUCommandBuffer(cmd) {
-		clog.error("Failed to submit command buffer:", sdl.GetError())
-		apr = .RenderFailure
-		return
 	}
 	return
+}
+
+@(private)
+cstring_to_string :: proc(text: cstring) -> string {
+	if text == nil {
+		return ""
+	}
+	return strings.clone_from_cstring(text)
 }

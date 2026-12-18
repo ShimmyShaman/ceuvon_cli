@@ -1,0 +1,19 @@
+#ifndef CEUVON_RESOURCES_H
+#define CEUVON_RESOURCES_H
+
+STRUCT(SceneData)
+{
+    DATA(float4x4, viewProj, None);
+    DATA(float4x4, model, None);
+    DATA(float4, screen, None);
+};
+
+STRUCT(TriRecord)
+{
+    DATA(float4, normal, None);
+    DATA(float4, color, None);
+};
+
+#include "Global.srt.h"
+
+#endif

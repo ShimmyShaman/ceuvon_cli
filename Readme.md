@@ -39,8 +39,6 @@ The visibility pass is The-Forge:TVB1. TVB2 is outside this plan.
 
 ## Toolchain
 
-Odin is installed at `C:\dev\Odin`.
+Odin is installed at `C:\dev\Odin`. The Forge source is at `C:\dev\The-Forge`. `build.py` compiles the FSL shaders, links `ceuvon_render.dll` against the Forge DirectX 12 libraries, and copies the runtime DLLs into `bin/`.
 
-The client in this repository still renders with SDL3 GPU. `build.py` compiles its GLSL shaders with `glslc` at `C:\dev\VulkanSDK\Bin\glslc.exe`. The stack above is the one this client is moving to.
-
-The Forge is downloaded and build at `C:\dev\The-Forge`. On Windows the public tree expects Visual Studio 2019 with Windows SDK 10.0.17763.0.
+The connect screen is a hardware visibility buffer. A rigid cube is drawn into the visibility target and shaded from the triangle id. Animated units will GPU pre-skin into that same vertex buffer before the visibility pass. The button and the timing text are built in Odin and drawn by The Forge after the shade. SDL3 still owns the window and input. The Forge owns the device, the passes, and presentation.

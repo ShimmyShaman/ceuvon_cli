@@ -1,0 +1,15 @@
+#include "Resources.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN(VSOutput In, SV_PrimitiveID(uint) primitiveId)
+{
+    INIT_MAIN;
+    // 0 is the clear value, so a stored id is one past the triangle index.
+    float encoded = float(primitiveId + 1u) / 255.0;
+    RETURN(float4(encoded, 0.0, 0.0, 1.0));
+}

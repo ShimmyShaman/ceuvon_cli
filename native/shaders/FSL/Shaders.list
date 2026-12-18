@@ -1,0 +1,31 @@
+#include "../../../../The-Forge/Common_3/Graphics/FSL/defaults.h"
+
+#rootsig default.rootsig
+#end
+
+#rootsig compute.rootsig
+#end
+
+#vert visibility.vert
+#include "Visibility.vert.fsl"
+#end
+
+#frag visibility.frag
+#include "Visibility.frag.fsl"
+#end
+
+#vert shade.vert
+#include "Shade.vert.fsl"
+#end
+
+#frag shade.frag
+#include "Shade.frag.fsl"
+#end
+
+#vert gui.vert
+#include "Gui.vert.fsl"
+#end
+
+#frag gui.frag
+#include "Gui.frag.fsl"
+#end
