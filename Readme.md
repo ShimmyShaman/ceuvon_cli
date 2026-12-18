@@ -1,30 +1,46 @@
 # ceuvon
 
-Odin application using SDL3. The long-term goal is a 3D application that imports models created in Blender (GLB, glTF, and later FBX).
+Odin game with [The Forge](https://codeberg.org/The-Forge/The-Forge) as the renderer, behind a narrow C-compatible interface. The long-term goal is a 3D video game.
 
-Models are made in Mixar and rigged with Mixie's built-in agent or with Mixamo. Animation is keyed by hand in the NLA editor, or driven by Grok Build through the Blender MCP bridge.
+Models are authored inMixar and rigged with Mixie's built-in agent or with LLM AI and Animation is built by LLM-AI and keyed by hand in the NLA Editor Blender, and then exported as GLB, and processed into runtime assets.
+
+The art style is stylized naturalistic RTS and Third-Person RPG with a medieval manuscript-inspired painterly sensibility, rendered with PBR materials, directional sunlight, ambient/AO, and approximated global illumination. The priority is a bright, readable battlefield that still feels material-rich and atmospheric rather than either pure cartoon or full photorealism.
+
+## Stack
+
+Odin owns the game and submits a frame. The Forge owns the device, shaders, passes, and presentation. The public Forge 1.64 tree is the PC / DirectX 12 runtime, which is why DirectX 12 is the first graphics API.
+
+| Need | Choice |
+|---|---|
+| Game language | Odin |
+| Rendering framework | The Forge, behind a narrow C-compatible interface |
+| Graphics API | DirectX 12 initially |
+| Shaders | Forge Shading Language (FSL) |
+| Rendering architecture | GPU-driven visibility rendering: hardware visibility buffer with GPU pre-skinning (TVB1) |
+| Assets | Blender → glTF/GLB → processed runtime assets |
+| Animation | GPU skinning, evaluating Ozz |
+| Networking | Existing Odin UDP session |
+| Audio | Existing miniaudio implementation |
+| UI | Custom Odin UI logic with a Forge rendering backend |
+
+Player screens stay a hand-rolled stack. Title, pause, settings, and the other menus are pushed and popped. One control has focus, and keyboard or gamepad moves that focus. Odin owns that logic. The Forge draws it.
+
+## Rendering
+
+The scene pass is a hardware visibility buffer with GPU pre-skinning.
+
+Opaque and alpha-tested geometry go through that pass: buildings, terrain, alpha-tested trees, and units.
+
+Animated units are GPU pre-skinned into the same pass. This stays the plan at a dozen units and at a thousand. Skinning cost grows with vertex count, so a thousand units is a later profile. The architecture stays the same.
+
+Blended transparency is a small forward pass after the visibility shade, for fire, smoke, and banners. Full-screen order-independent transparency stays off unless a scene actually needs it.
+
+The visibility pass is The-Forge:TVB1. TVB2 is outside this plan.
 
 ## Toolchain
 
 Odin is installed at `C:\dev\Odin`.
 
-The Vulkan SDK is installed at `C:\dev\VulkanSDK`. Shaders are compiled with `glslc`, which is already built at `C:\dev\VulkanSDK\Bin\glslc.exe`.
+The client in this repository still renders with SDL3 GPU. `build.py` compiles its GLSL shaders with `glslc` at `C:\dev\VulkanSDK\Bin\glslc.exe`. The stack above is the one this client is moving to.
 
-## Recommended stack
-
-Rendering stays on Odin and SDL3. `sdl.Renderer` is the 2D API and is replaced by the SDL3 GPU API. Blender models are imported as glTF 2.0, preferably GLB, through `vendor:cgltf`. FBX is optional and comes later.
-
-| Need | Choice |
-|---|---|
-| Graphics | SDL3 GPU API (`sdl.CreateGPUDevice` and related calls, already in `vendor:sdl3`). Runs on Direct3D 12, Vulkan, or Metal. |
-| Shaders | GLSL, compiled to SPIR-V with `glslc` from the Vulkan SDK (`C:\dev\VulkanSDK\Bin\glslc.exe`). |
-| Math | `core:math/linalg` (built in): matrices, quaternions, perspective, and look-at. |
-| glTF / GLB loading | `vendor:cgltf` (built in). |
-| Textures | SDL3_image (already in `bin/`) or `vendor:stb/image`. |
-| FBX (later) | [ufbx](https://github.com/ufbx/ufbx), a single C file called from Odin. |
-| Player UI | Hand-rolled screen stack, drawn with the SDL3 GPU API. Title, pause, settings, and other menus the player sees are pushed and popped. One control has focus, and keyboard or gamepad moves that focus. |
-| Debug UI | [odin-imgui](https://gitlab.com/L-4/odin-imgui) (Dear ImGui), with an SDL3 / SDL GPU backend. Inspectors and live tweaking only. |
-| GPU debugging | [RenderDoc](https://renderdoc.org/). |
-| Later extras | [meshoptimizer](https://github.com/zeux/meshoptimizer) for mesh optimisation, and [Jolt Physics](https://github.com/jrouwe/JoltPhysics) through its C bindings if physics is needed. |
-
-GLB is the preferred import format: one file holding meshes, materials, textures, and animations. For models made in Blender, exporting GLB is simpler and more reliable than FBX. FBX is a fallback for third-party assets.
+The Forge is downloaded and build at `C:\dev\The-Forge`. On Windows the public tree expects Visual Studio 2019 with Windows SDK 10.0.17763.0.
