@@ -6,6 +6,8 @@ Models are authored inMixar and rigged with Mixie's built-in agent or with LLM A
 
 The art style is stylized naturalistic RTS and Third-Person RPG with a medieval manuscript-inspired painterly sensibility, rendered with PBR materials, directional sunlight, ambient/AO, and approximated global illumination. The priority is a bright, readable battlefield that still feels material-rich and atmospheric rather than either pure cartoon or full photorealism.
 
+The server is being developed in a seperate repository at "C:\dev\ceuavon_srv"
+
 ## Stack
 
 Odin owns the game and submits a frame. The Forge owns the device, shaders, passes, and presentation. The public Forge 1.64 tree is the PC / DirectX 12 runtime, which is why DirectX 12 is the first graphics API.

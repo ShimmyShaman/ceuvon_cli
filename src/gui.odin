@@ -13,8 +13,10 @@ import clog "logging"
 
 GUI_FPS_INTERVAL :: f32(0.5)
 GUI_FONT_SCALE :: f32(3)
+GUI_STATUS_SCALE :: f32(1.5)
 GUI_MARGIN :: f32(18)
 GUI_PAD :: f32(12)
+GUI_STATUS_PAD :: f32(8)
 GUI_MAX_QUADS :: 1024
 GUI_MAX_VERTICES :: GUI_MAX_QUADS * 6 + 6
 
@@ -42,7 +44,7 @@ GUI :: struct {
 
 init_gui :: proc(gui: ^GUI) -> (apr: AppResultType) {
 	gui.vertices = make([dynamic]GUIVertex, 0, GUI_MAX_VERTICES)
-	clog.info("2D GUI ready. FPS counter is in the top right and refreshes every 0.5s.")
+	clog.info("2D GUI ready. FPS counter is in the top right. Lobby population is in the bottom left.")
 	return
 }
 
@@ -71,7 +73,7 @@ prepare_gui :: proc(apd: ^AppData, width, height: u32) -> (apr: AppResultType) {
 	}
 
 	sample_gui_fps(gui, apd.gt.deltaf)
-	build_gui_vertices(gui, width, height, &apd.world, apd.gt.update_ms, apd.gt.render_ms, session_button_label(&apd.session))
+	build_gui_vertices(gui, width, height, apd.gt.update_ms, apd.gt.render_ms, &apd.session)
 	if len(gui.vertices) > GUI_MAX_VERTICES {
 		clog.error("GUI vertex buffer is too small for this frame")
 		apr = .RenderFailure
@@ -80,24 +82,33 @@ prepare_gui :: proc(apd: ^AppData, width, height: u32) -> (apr: AppResultType) {
 }
 
 @(private = "file")
-build_gui_vertices :: proc(gui: ^GUI, width, height: u32, world: ^World, update_ms, render_ms: f32, button_label: string) {
+build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: f32, session: ^ClientSession) {
 	gui.screen_w = width
 	gui.screen_h = height
 	clear(&gui.vertices)
 	append_fps_counter(&gui.vertices, gui.displayed_fps, update_ms, render_ms, width, height)
-	x, y, w, h := session_button_rect(width, height)
+	lobby := session.screen == .Lobby
+	x, y, w, h := session_button_rect(width, height, lobby)
 	gui.button_x = x
 	gui.button_y = y
 	gui.button_w = w
 	gui.button_h = h
-	append_session_button(&gui.vertices, button_label, x, y, w, h)
+	append_session_button(&gui.vertices, session_button_label(session), x, y, w, h)
+	if lobby {
+		append_lobby_status(&gui.vertices, session, width, height)
+	}
 }
 
-session_button_rect :: proc(width, height: u32) -> (x, y, w, h: f32) {
+// The connect button stays centered. In the lobby the disconnect button sits on the middle of the left side.
+session_button_rect :: proc(width, height: u32, lobby: bool) -> (x, y, w, h: f32) {
 	w = 360
 	h = 88
-	x = max((f32(width) - w) * 0.5, 0)
 	y = max((f32(height) - h) * 0.5, 0)
+	if lobby {
+		x = GUI_MARGIN
+		return
+	}
+	x = max((f32(width) - w) * 0.5, 0)
 	return
 }
 
@@ -118,6 +129,44 @@ append_session_button :: proc(vertices: ^[dynamic]GUIVertex, label: string, x, y
 	text_w := f32(easy_font.width(label)) * GUI_FONT_SCALE
 	text_h := f32(easy_font.height(label)) * GUI_FONT_SCALE
 	append_gui_text(vertices, x + (w - text_w) * 0.5, y + (h - text_h) * 0.5, label, GUI_FONT_SCALE)
+}
+
+@(private = "file")
+append_lobby_status :: proc(vertices: ^[dynamic]GUIVertex, session: ^ClientSession, width, height: u32) {
+	latency_buf, population_buf: [40]u8
+	latency_label: string
+	population_label: string
+	if session.have_status {
+		if session.latency_ms < 1 {
+			latency_label = "<1 ms"
+		} else {
+			latency_label = fmt.bprintf(latency_buf[:], "%d ms", session.latency_ms)
+		}
+		if session.population == 1 {
+			population_label = "1 user"
+		} else {
+			population_label = fmt.bprintf(population_buf[:], "%d users", session.population)
+		}
+	} else {
+		latency_label = "-- ms"
+		population_label = "-- users"
+	}
+
+	scale := GUI_STATUS_SCALE
+	population_w := f32(easy_font.width(population_label)) * scale
+	latency_w := f32(easy_font.width(latency_label)) * scale
+	line_h := max(f32(easy_font.height(population_label)), f32(easy_font.height(latency_label))) * scale
+	text_w := max(population_w, latency_w)
+	panel_w := text_w + GUI_STATUS_PAD * 2
+	panel_h := line_h * 2 + GUI_STATUS_PAD * 2
+	panel_x := GUI_MARGIN
+	panel_y := max(f32(0), f32(height) - GUI_MARGIN - panel_h)
+	text_x := panel_x + GUI_STATUS_PAD
+	text_y := panel_y + GUI_STATUS_PAD
+
+	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, {0.05, 0.06, 0.08, 0.82})
+	append_gui_text(vertices, text_x, text_y, population_label, scale)
+	append_gui_text(vertices, text_x, text_y + line_h, latency_label, scale)
 }
 
 @(private = "file")
