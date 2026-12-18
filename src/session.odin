@@ -49,6 +49,8 @@ NET_KIND_CHAR_LIST_REQ :: u8(9)
 NET_KIND_CHAR_LIST :: u8(10)
 NET_KIND_CHAR_CREATE :: u8(11)
 NET_KIND_CHAR_CREATE_FAIL :: u8(12)
+NET_KIND_CHAR_DELETE :: u8(13)
+NET_KIND_CHAR_DELETE_FAIL :: u8(14)
 
 NetDatagram :: struct {
 	magic:      u32le,
@@ -94,6 +96,9 @@ ClientSession :: struct {
 	awaiting_auth:    bool,
 	awaiting_chars:   bool,
 	awaiting_create:  bool,
+	awaiting_delete:  bool,
+	create_overlay:   bool,
+	delete_overlay:   bool,
 	authenticated:    bool,
 	recv_warned:      bool,
 	have_status:      bool,
@@ -115,6 +120,8 @@ ClientSession :: struct {
 	player_uuid:      string,
 	auth_error:       string,
 	create_error:     string,
+	delete_error:     string,
+	delete_target_id: string,
 	characters:       [dynamic]CharacterSummary,
 }
 
@@ -237,7 +244,7 @@ recv_session :: proc(session: ^ClientSession) {
 			pkt: NetDatagram
 			mem.copy(&pkt, &buf[0], size_of(NetDatagram))
 			handle_lease_packet(session, pkt)
-		case NET_KIND_AUTH_OK, NET_KIND_AUTH_FAIL, NET_KIND_CHAR_LIST, NET_KIND_CHAR_CREATE_FAIL:
+		case NET_KIND_AUTH_OK, NET_KIND_AUTH_FAIL, NET_KIND_CHAR_LIST, NET_KIND_CHAR_CREATE_FAIL, NET_KIND_CHAR_DELETE_FAIL:
 			handle_envelope(session, buf[:n])
 		}
 	}
@@ -337,24 +344,33 @@ handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
 		session.characters = chars
 		session.awaiting_chars = false
 		session.awaiting_create = false
+		session.awaiting_delete = false
 		session.have_characters = true
 		delete(session.create_error)
 		session.create_error = ""
+		delete(session.delete_error)
+		session.delete_error = ""
+		clear_delete_target(session)
 		session_clamp_character_selection(session)
 		clog.info("Character list received, count", len(session.characters))
 	case NET_KIND_CHAR_CREATE_FAIL:
-		if len(body) < 1 {
+		reason, ok := decode_reason_body(body)
+		if !ok {
 			return
 		}
-		reason_len := int(body[0])
-		if reason_len < 0 || 1 + reason_len != len(body) {
-			return
-		}
-		reason := string(body[1:1 + reason_len])
 		session.awaiting_create = false
 		delete(session.create_error)
-		session.create_error = strings.clone(reason)
+		session.create_error = reason
 		clog.error("Character create failed:", reason)
+	case NET_KIND_CHAR_DELETE_FAIL:
+		reason, ok := decode_reason_body(body)
+		if !ok {
+			return
+		}
+		session.awaiting_delete = false
+		delete(session.delete_error)
+		session.delete_error = reason
+		clog.error("Character delete failed:", reason)
 	}
 }
 
@@ -377,8 +393,11 @@ session_list_entry_count :: proc(session: ^ClientSession) -> int {
 	return n
 }
 
-session_request_create_character :: proc(session: ^ClientSession) {
+session_open_create_overlay :: proc(session: ^ClientSession) {
 	if !session.authenticated || !session.have_characters {
+		return
+	}
+	if session.delete_overlay || session.awaiting_delete {
 		return
 	}
 	if !session_can_create_character(session) {
@@ -386,14 +405,76 @@ session_request_create_character :: proc(session: ^ClientSession) {
 		session.create_error = strings.clone("character limit reached")
 		return
 	}
+	session.create_overlay = true
+}
+
+session_close_create_overlay :: proc(session: ^ClientSession) {
+	session.create_overlay = false
+}
+
+session_open_delete_overlay :: proc(session: ^ClientSession, char_id: string) {
+	if !session.authenticated || !session.have_characters || len(char_id) == 0 {
+		return
+	}
+	if session.create_overlay || session.awaiting_delete {
+		return
+	}
+	clear_delete_target(session)
+	session.delete_target_id = strings.clone(char_id)
+	session.delete_overlay = true
+	delete(session.delete_error)
+	session.delete_error = ""
+}
+
+session_close_delete_overlay :: proc(session: ^ClientSession) {
+	session.delete_overlay = false
+	if !session.awaiting_delete {
+		clear_delete_target(session)
+	}
+}
+
+session_confirm_delete_character :: proc(session: ^ClientSession) {
+	if !session.delete_overlay || session.delete_target_id == "" {
+		return
+	}
+	if session.awaiting_delete {
+		return
+	}
+	if send_char_delete(session, session.delete_target_id) {
+		session.awaiting_delete = true
+		session.delete_overlay = false
+		delete(session.delete_error)
+		session.delete_error = ""
+		clog.debug("Sent character delete", session.delete_target_id)
+	}
+}
+
+session_any_overlay :: proc(session: ^ClientSession) -> bool {
+	return session.create_overlay || session.delete_overlay
+}
+
+session_confirm_create_character :: proc(session: ^ClientSession, char_type: string) {
+	if !session.create_overlay {
+		return
+	}
+	if !session.authenticated || !session.have_characters {
+		return
+	}
+	if !session_can_create_character(session) {
+		delete(session.create_error)
+		session.create_error = strings.clone("character limit reached")
+		session.create_overlay = false
+		return
+	}
 	if session.awaiting_create {
 		return
 	}
-	if send_char_create(session) {
+	if send_char_create(session, char_type) {
 		session.awaiting_create = true
+		session.create_overlay = false
 		delete(session.create_error)
 		session.create_error = ""
-		clog.debug("Sent character create")
+		clog.debug("Sent character create type", char_type)
 	}
 }
 
@@ -423,8 +504,45 @@ send_char_list_req :: proc(session: ^ClientSession) -> bool {
 }
 
 @(private = "file")
-send_char_create :: proc(session: ^ClientSession) -> bool {
-	return send_envelope(session, NET_KIND_CHAR_CREATE, nil)
+send_char_create :: proc(session: ^ClientSession, char_type: string) -> bool {
+	if len(char_type) == 0 || len(char_type) > MAX_CHAR_TYPE_LEN {
+		clog.error("Invalid character type")
+		return false
+	}
+	body: [2 + MAX_CHAR_TYPE_LEN]u8
+	u16le_to(body[0:2], u16(len(char_type)))
+	copy(body[2:], transmute([]u8)char_type)
+	return send_envelope(session, NET_KIND_CHAR_CREATE, body[:2 + len(char_type)])
+}
+
+@(private = "file")
+send_char_delete :: proc(session: ^ClientSession, char_id: string) -> bool {
+	if len(char_id) == 0 || len(char_id) > MAX_CHAR_ID_LEN {
+		clog.error("Invalid character id")
+		return false
+	}
+	body: [2 + MAX_CHAR_ID_LEN]u8
+	u16le_to(body[0:2], u16(len(char_id)))
+	copy(body[2:], transmute([]u8)char_id)
+	return send_envelope(session, NET_KIND_CHAR_DELETE, body[:2 + len(char_id)])
+}
+
+@(private = "file")
+decode_reason_body :: proc(body: []u8) -> (reason: string, ok: bool) {
+	if len(body) < 1 {
+		return
+	}
+	reason_len := int(body[0])
+	if reason_len < 0 || 1 + reason_len != len(body) {
+		return
+	}
+	return strings.clone(string(body[1:1 + reason_len])), true
+}
+
+@(private = "file")
+clear_delete_target :: proc(session: ^ClientSession) {
+	delete(session.delete_target_id)
+	session.delete_target_id = ""
 }
 
 @(private = "file")
@@ -604,6 +722,9 @@ clear_identity_state :: proc(session: ^ClientSession) {
 	session.awaiting_auth = false
 	session.awaiting_chars = false
 	session.awaiting_create = false
+	session.awaiting_delete = false
+	session.create_overlay = false
+	session.delete_overlay = false
 	session.authenticated = false
 	session.have_characters = false
 	session.char_selected = -1
@@ -614,6 +735,9 @@ clear_identity_state :: proc(session: ^ClientSession) {
 	session.auth_error = ""
 	delete(session.create_error)
 	session.create_error = ""
+	delete(session.delete_error)
+	session.delete_error = ""
+	clear_delete_target(session)
 	clear_characters(session)
 }
 

@@ -155,13 +155,26 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 			return true
 		case .KEY_DOWN:
 			#partial switch event.key.scancode {
-			case .ESCAPE, .F4:
+			case .ESCAPE:
+				if apd.session.screen == .Lobby && apd.session.create_overlay {
+					session_close_create_overlay(&apd.session)
+					continue
+				}
+				if apd.session.screen == .Lobby && apd.session.delete_overlay {
+					session_close_delete_overlay(&apd.session)
+					continue
+				}
+				return true
+			case .F4:
 				return true
 			}
 		case .MOUSE_BUTTON_DOWN:
 			if event.button.button == sdl.BUTTON_LEFT && event.button.down {
 				if apd.session.screen == .Lobby &&
 				   gui_handle_lobby_click(&apd.gui, &apd.session, apd.window, event.button.x, event.button.y) {
+					continue
+				}
+				if session_any_overlay(&apd.session) {
 					continue
 				}
 				if gui_button_hit(&apd.gui, apd.window, event.button.x, event.button.y) {

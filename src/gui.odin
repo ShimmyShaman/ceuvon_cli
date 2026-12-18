@@ -23,12 +23,23 @@ GUI_TEXT_QUADS :: 512
 
 CHAR_PANEL_W :: f32(460)
 CHAR_PANEL_PAD :: f32(14)
+CHAR_PANEL_TOP_FRAC :: f32(0.20)
 CHAR_ROW_H :: f32(108)
 CHAR_ROW_GAP :: f32(10)
 CHAR_BORDER :: f32(3)
 CHAR_CREATE_BTN_W :: f32(220)
 CHAR_CREATE_BTN_H :: f32(52)
 CHAR_SCROLL_W :: f32(6)
+CHAR_OVERLAY_W :: f32(280)
+CHAR_OVERLAY_H :: f32(120)
+CHAR_OVERLAY_BTN_W :: f32(200)
+CHAR_OVERLAY_BTN_H :: f32(56)
+CHAR_DELETE_OVERLAY_W :: f32(340)
+CHAR_DELETE_OVERLAY_H :: f32(150)
+CHAR_DELETE_BTN_W :: f32(120)
+CHAR_DELETE_BTN_H :: f32(48)
+CHAR_ACTION_R :: f32(18)
+CHAR_CREATE_TYPE_WARDEN :: "Warden"
 
 GUI_COLOR_PANEL :: [4]f32{0.08, 0.085, 0.09, 0.94}
 GUI_COLOR_ROW :: [4]f32{0.12, 0.125, 0.13, 1}
@@ -38,6 +49,12 @@ GUI_COLOR_INFO :: [4]f32{0.82, 0.72, 0.38, 1}
 GUI_COLOR_TEXT :: [4]f32{0.93, 0.94, 0.96, 1}
 GUI_COLOR_BTN :: [4]f32{0.22, 0.23, 0.25, 1}
 GUI_COLOR_SCROLL :: [4]f32{0.35, 0.36, 0.38, 1}
+GUI_COLOR_DIM :: [4]f32{0.02, 0.02, 0.03, 0.72}
+GUI_COLOR_PLAY :: [4]f32{0.28, 0.32, 0.36, 1}
+GUI_COLOR_PLAY_ICON :: [4]f32{0.72, 0.74, 0.76, 1}
+GUI_COLOR_DELETE :: [4]f32{0.42, 0.18, 0.18, 1}
+GUI_COLOR_DELETE_ICON :: [4]f32{0.95, 0.9, 0.9, 1}
+GUI_COLOR_CONFIRM :: [4]f32{0.32, 0.42, 0.28, 1}
 
 GUIVertex :: struct {
 	position: [2]f32,
@@ -69,6 +86,28 @@ GUI :: struct {
 	create_btn_w:     f32,
 	create_btn_h:     f32,
 	create_btn_on:    bool,
+	overlay_btn_x:    f32,
+	overlay_btn_y:    f32,
+	overlay_btn_w:    f32,
+	overlay_btn_h:    f32,
+	overlay_on:       bool,
+	play_btn_x:       f32,
+	play_btn_y:       f32,
+	play_btn_r:       f32,
+	play_btn_on:      bool,
+	delete_btn_x:     f32,
+	delete_btn_y:     f32,
+	delete_btn_r:     f32,
+	delete_btn_on:    bool,
+	delete_confirm_x: f32,
+	delete_confirm_y: f32,
+	delete_confirm_w: f32,
+	delete_confirm_h: f32,
+	delete_cancel_x:  f32,
+	delete_cancel_y:  f32,
+	delete_cancel_w:  f32,
+	delete_cancel_h:  f32,
+	delete_overlay_on: bool,
 	row_count:        int,
 	row_x:            [MAX_CHARACTERS + 1]f32,
 	row_y:            [MAX_CHARACTERS + 1]f32,
@@ -122,6 +161,10 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 	gui.screen_h = height
 	gui.char_list_active = false
 	gui.create_btn_on = false
+	gui.overlay_on = false
+	gui.play_btn_on = false
+	gui.delete_btn_on = false
+	gui.delete_overlay_on = false
 	gui.row_count = 0
 	clear(&gui.vertices)
 	append_fps_counter(&gui.vertices, gui.displayed_fps, update_ms, render_ms, width, height)
@@ -135,6 +178,11 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 	if lobby {
 		append_lobby_status(&gui.vertices, session, width, height)
 		append_character_list(gui, session, width, height)
+		if session.create_overlay {
+			append_create_overlay(gui, width, height)
+		} else if session.delete_overlay {
+			append_delete_overlay(gui, width, height)
+		}
 	}
 }
 
@@ -163,12 +211,59 @@ gui_button_hit :: proc(gui: ^GUI, window: ^sdl.Window, mx, my: f32) -> bool {
 }
 
 gui_handle_lobby_click :: proc(gui: ^GUI, session: ^ClientSession, window: ^sdl.Window, mx, my: f32) -> bool {
-	if !gui.char_list_active {
-		return false
-	}
 	px, py, ok := mouse_to_pixels(window, mx, my)
 	if !ok {
 		return false
+	}
+
+	// Overlays capture all lobby clicks while open.
+	if session.create_overlay {
+		if gui.overlay_on &&
+		   px >= gui.overlay_btn_x &&
+		   py >= gui.overlay_btn_y &&
+		   px < gui.overlay_btn_x + gui.overlay_btn_w &&
+		   py < gui.overlay_btn_y + gui.overlay_btn_h {
+			session_confirm_create_character(session, CHAR_CREATE_TYPE_WARDEN)
+			return true
+		}
+		session_close_create_overlay(session)
+		return true
+	}
+	if session.delete_overlay {
+		if gui.delete_overlay_on {
+			if px >= gui.delete_confirm_x &&
+			   py >= gui.delete_confirm_y &&
+			   px < gui.delete_confirm_x + gui.delete_confirm_w &&
+			   py < gui.delete_confirm_y + gui.delete_confirm_h {
+				session_confirm_delete_character(session)
+				return true
+			}
+			if px >= gui.delete_cancel_x &&
+			   py >= gui.delete_cancel_y &&
+			   px < gui.delete_cancel_x + gui.delete_cancel_w &&
+			   py < gui.delete_cancel_y + gui.delete_cancel_h {
+				session_close_delete_overlay(session)
+				return true
+			}
+		}
+		session_close_delete_overlay(session)
+		return true
+	}
+
+	if !gui.char_list_active {
+		return false
+	}
+
+	if gui.play_btn_on && point_in_circle(px, py, gui.play_btn_x, gui.play_btn_y, gui.play_btn_r) {
+		// Play is intentionally not implemented yet.
+		return true
+	}
+	if gui.delete_btn_on && point_in_circle(px, py, gui.delete_btn_x, gui.delete_btn_y, gui.delete_btn_r) {
+		idx := session.char_selected
+		if idx >= 0 && idx < len(session.characters) {
+			session_open_delete_overlay(session, session.characters[idx].id)
+		}
+		return true
 	}
 
 	if gui.create_btn_on &&
@@ -178,7 +273,7 @@ gui_handle_lobby_click :: proc(gui: ^GUI, session: ^ClientSession, window: ^sdl.
 	   py < gui.create_btn_y + gui.create_btn_h {
 		create_idx := session_create_row_index(session)
 		if create_idx >= 0 && session.char_selected == create_idx {
-			session_request_create_character(session)
+			session_open_create_overlay(session)
 		}
 		return true
 	}
@@ -203,6 +298,9 @@ gui_handle_lobby_click :: proc(gui: ^GUI, session: ^ClientSession, window: ^sdl.
 }
 
 gui_handle_lobby_wheel :: proc(session: ^ClientSession, dy: f32) {
+	if session_any_overlay(session) {
+		return
+	}
 	entries := session_list_entry_count(session)
 	if entries <= CHAR_LIST_VISIBLE_ROWS {
 		session.char_scroll = 0
@@ -301,8 +399,8 @@ append_character_list :: proc(gui: ^GUI, session: ^ClientSession, width, height:
 		content_h = CHAR_PANEL_PAD * 2 + 48
 	}
 	panel_h := content_h
-	panel_x := max(f32(0), (f32(width) - panel_w) * 0.5)
-	panel_y := max(f32(0), (f32(height) - panel_h) * 0.5)
+	panel_x := max(GUI_MARGIN, f32(width) - GUI_MARGIN - panel_w)
+	panel_y := max(GUI_MARGIN, f32(height) * CHAR_PANEL_TOP_FRAC)
 
 	gui.char_list_active = true
 	gui.char_panel_x = panel_x
@@ -413,6 +511,26 @@ append_character_list :: proc(gui: ^GUI, session: ^ClientSession, width, height:
 		info_w := f32(easy_font.width(info_label)) * meta_scale
 		info_val := ch.info if len(ch.info) > 0 else "-"
 		append_gui_text_color(vertices, inner_x + info_w + 10, line2, info_val, meta_scale, GUI_COLOR_TEXT)
+
+		if selected {
+			r := CHAR_ACTION_R
+			gap := f32(12)
+			cy := row_y + row_h * 0.5
+			delete_cx := row_x + row_w - 18 - r
+			play_cx := delete_cx - gap - r * 2
+			append_action_circle(vertices, play_cx, cy, r, GUI_COLOR_PLAY)
+			append_play_icon(vertices, play_cx, cy, r, GUI_COLOR_PLAY_ICON)
+			append_action_circle(vertices, delete_cx, cy, r, GUI_COLOR_DELETE)
+			append_x_icon(vertices, delete_cx, cy, r, GUI_COLOR_DELETE_ICON)
+			gui.play_btn_on = true
+			gui.play_btn_x = play_cx
+			gui.play_btn_y = cy
+			gui.play_btn_r = r
+			gui.delete_btn_on = true
+			gui.delete_btn_x = delete_cx
+			gui.delete_btn_y = cy
+			gui.delete_btn_r = r
+		}
 	}
 
 	if entries > CHAR_LIST_VISIBLE_ROWS {
@@ -429,17 +547,160 @@ append_character_list :: proc(gui: ^GUI, session: ^ClientSession, width, height:
 		append_gui_quad(vertices, track_x, thumb_y, CHAR_SCROLL_W, thumb_h, GUI_COLOR_SCROLL)
 	}
 
-	if status != "" && (session.create_error != "" || session.awaiting_create) {
+	err := session.create_error if session.create_error != "" else session.delete_error
+	if err != "" || session.awaiting_create || session.awaiting_delete {
+		msg := status
+		if msg == "" {
+			if session.awaiting_delete {
+				msg = "Deleting..."
+			} else if session.awaiting_create {
+				msg = "Creating..."
+			} else {
+				msg = err
+			}
+		}
 		scale := GUI_STATUS_SCALE
-		tw := f32(easy_font.width(status)) * scale
+		tw := f32(easy_font.width(msg)) * scale
 		append_gui_text_color(
 			vertices,
 			panel_x + (panel_w - tw) * 0.5,
 			panel_y + panel_h + 8,
-			status,
+			msg,
 			scale,
 			GUI_COLOR_INFO,
 		)
+	}
+}
+
+@(private = "file")
+append_create_overlay :: proc(gui: ^GUI, width, height: u32) {
+	vertices := &gui.vertices
+	append_gui_quad(vertices, 0, 0, f32(width), f32(height), GUI_COLOR_DIM)
+
+	panel_w := CHAR_OVERLAY_W
+	panel_h := CHAR_OVERLAY_H
+	panel_x := max(f32(0), (f32(width) - panel_w) * 0.5)
+	panel_y := max(f32(0), (f32(height) - panel_h) * 0.5)
+	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, GUI_COLOR_PANEL)
+
+	btn_w := CHAR_OVERLAY_BTN_W
+	btn_h := CHAR_OVERLAY_BTN_H
+	btn_x := panel_x + (panel_w - btn_w) * 0.5
+	btn_y := panel_y + (panel_h - btn_h) * 0.5
+	append_gui_quad(vertices, btn_x, btn_y, btn_w, btn_h, GUI_COLOR_BTN)
+	label := CHAR_CREATE_TYPE_WARDEN
+	scale := f32(2.0)
+	tw := f32(easy_font.width(label)) * scale
+	th := f32(easy_font.height(label)) * scale
+	append_gui_text_color(vertices, btn_x + (btn_w - tw) * 0.5, btn_y + (btn_h - th) * 0.5, label, scale, GUI_COLOR_TEXT)
+
+	gui.overlay_on = true
+	gui.overlay_btn_x = btn_x
+	gui.overlay_btn_y = btn_y
+	gui.overlay_btn_w = btn_w
+	gui.overlay_btn_h = btn_h
+}
+
+@(private = "file")
+append_delete_overlay :: proc(gui: ^GUI, width, height: u32) {
+	vertices := &gui.vertices
+	append_gui_quad(vertices, 0, 0, f32(width), f32(height), GUI_COLOR_DIM)
+
+	panel_w := CHAR_DELETE_OVERLAY_W
+	panel_h := CHAR_DELETE_OVERLAY_H
+	panel_x := max(f32(0), (f32(width) - panel_w) * 0.5)
+	panel_y := max(f32(0), (f32(height) - panel_h) * 0.5)
+	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, GUI_COLOR_PANEL)
+
+	prompt := "Delete character?"
+	scale := f32(1.7)
+	tw := f32(easy_font.width(prompt)) * scale
+	th := f32(easy_font.height(prompt)) * scale
+	append_gui_text_color(vertices, panel_x + (panel_w - tw) * 0.5, panel_y + 24, prompt, scale, GUI_COLOR_TEXT)
+
+	btn_w := CHAR_DELETE_BTN_W
+	btn_h := CHAR_DELETE_BTN_H
+	gap := f32(16)
+	pair_w := btn_w * 2 + gap
+	btn_y := panel_y + panel_h - 24 - btn_h
+	confirm_x := panel_x + (panel_w - pair_w) * 0.5
+	cancel_x := confirm_x + btn_w + gap
+
+	append_gui_quad(vertices, confirm_x, btn_y, btn_w, btn_h, GUI_COLOR_CONFIRM)
+	append_gui_quad(vertices, cancel_x, btn_y, btn_w, btn_h, GUI_COLOR_BTN)
+	btn_scale := f32(1.6)
+	confirm := "Confirm"
+	cancel := "Cancel"
+	cw := f32(easy_font.width(confirm)) * btn_scale
+	ch := f32(easy_font.height(confirm)) * btn_scale
+	xw := f32(easy_font.width(cancel)) * btn_scale
+	xh := f32(easy_font.height(cancel)) * btn_scale
+	append_gui_text_color(vertices, confirm_x + (btn_w - cw) * 0.5, btn_y + (btn_h - ch) * 0.5, confirm, btn_scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, cancel_x + (btn_w - xw) * 0.5, btn_y + (btn_h - xh) * 0.5, cancel, btn_scale, GUI_COLOR_TEXT)
+
+	gui.delete_overlay_on = true
+	gui.delete_confirm_x = confirm_x
+	gui.delete_confirm_y = btn_y
+	gui.delete_confirm_w = btn_w
+	gui.delete_confirm_h = btn_h
+	gui.delete_cancel_x = cancel_x
+	gui.delete_cancel_y = btn_y
+	gui.delete_cancel_w = btn_w
+	gui.delete_cancel_h = btn_h
+}
+
+@(private = "file")
+point_in_circle :: proc(px, py, cx, cy, r: f32) -> bool {
+	dx := px - cx
+	dy := py - cy
+	return dx * dx + dy * dy <= r * r
+}
+
+@(private = "file")
+append_action_circle :: proc(vertices: ^[dynamic]GUIVertex, cx, cy, r: f32, color: [4]f32) {
+	steps := int(r * 2)
+	if steps < 8 {
+		steps = 8
+	}
+	for i in 0 ..= steps {
+		y := -r + f32(i) * (r * 2) / f32(steps)
+		half := math.sqrt(max(r * r - y * y, 0))
+		if half <= 0 {
+			continue
+		}
+		append_gui_quad(vertices, cx - half, cy + y, half * 2, max((r * 2) / f32(steps), 1), color)
+	}
+}
+
+@(private = "file")
+append_play_icon :: proc(vertices: ^[dynamic]GUIVertex, cx, cy, r: f32, color: [4]f32) {
+	h := r * 0.7
+	w := r * 0.65
+	left := cx - w * 0.25
+	steps := 10
+	for i in 0 ..< steps {
+		t := f32(i) / f32(steps)
+		y0 := cy - h * 0.5 + t * h
+		span := (1 - t) * w
+		if span <= 0.5 {
+			continue
+		}
+		append_gui_quad(vertices, left, y0, span, max(h / f32(steps), 1), color)
+	}
+}
+
+@(private = "file")
+append_x_icon :: proc(vertices: ^[dynamic]GUIVertex, cx, cy, r: f32, color: [4]f32) {
+	arm := r * 0.55
+	thick := max(r * 0.18, 2)
+	steps := 12
+	for i in 0 ..= steps {
+		t := f32(i) / f32(steps)
+		x := cx - arm + t * arm * 2
+		y1 := cy - arm + t * arm * 2
+		y2 := cy + arm - t * arm * 2
+		append_gui_quad(vertices, x - thick * 0.5, y1 - thick * 0.5, thick, thick, color)
+		append_gui_quad(vertices, x - thick * 0.5, y2 - thick * 0.5, thick, thick, color)
 	}
 }
 
