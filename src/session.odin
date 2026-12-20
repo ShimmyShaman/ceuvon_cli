@@ -20,6 +20,8 @@ import clog "logging"
 //
 // AUTH / character list use a separate envelope with the same magic:
 //   magic | kind | pad[3] | session_id u32 | body_len u32 | body[body_len]
+// CHAR_CREATE body: type_len u16 | type bytes | name_len u16 | name bytes
+// Create names are 1-14 characters of letters, numbers, and underscores.
 
 SESSION_PORT :: 47821
 SESSION_MAGIC :: u32le(0x31565543)
@@ -29,6 +31,7 @@ MAX_DATAGRAM :: 1200
 MAX_CHARACTERS :: 12
 MAX_CHAR_ID_LEN :: 64
 MAX_CHAR_NAME_LEN :: 64
+MAX_CREATE_NAME_LEN :: 14
 MAX_CHAR_TYPE_LEN :: 32
 MAX_CHAR_INFO_LEN :: 64
 MAX_ALIAS_LEN :: 64
@@ -98,6 +101,7 @@ ClientSession :: struct {
 	awaiting_create:  bool,
 	awaiting_delete:  bool,
 	create_overlay:   bool,
+	name_overlay:     bool,
 	delete_overlay:   bool,
 	authenticated:    bool,
 	recv_warned:      bool,
@@ -120,8 +124,13 @@ ClientSession :: struct {
 	player_uuid:      string,
 	auth_error:       string,
 	create_error:     string,
+	name_error:       string,
 	delete_error:     string,
 	delete_target_id: string,
+	create_type:      [MAX_CHAR_TYPE_LEN]u8,
+	create_type_len:  int,
+	create_name:      [MAX_CREATE_NAME_LEN]u8,
+	create_name_len:  int,
 	characters:       [dynamic]CharacterSummary,
 }
 
@@ -346,8 +355,13 @@ handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
 		session.awaiting_create = false
 		session.awaiting_delete = false
 		session.have_characters = true
+		session.create_overlay = false
+		session.name_overlay = false
+		clear_create_draft(session)
 		delete(session.create_error)
 		session.create_error = ""
+		delete(session.name_error)
+		session.name_error = ""
 		delete(session.delete_error)
 		session.delete_error = ""
 		clear_delete_target(session)
@@ -359,8 +373,13 @@ handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
 			return
 		}
 		session.awaiting_create = false
+		if session.create_type_len > 0 {
+			session.name_overlay = true
+		}
 		delete(session.create_error)
 		session.create_error = reason
+		delete(session.name_error)
+		session.name_error = strings.clone(reason)
 		clog.error("Character create failed:", reason)
 	case NET_KIND_CHAR_DELETE_FAIL:
 		reason, ok := decode_reason_body(body)
@@ -397,7 +416,7 @@ session_open_create_overlay :: proc(session: ^ClientSession) {
 	if !session.authenticated || !session.have_characters {
 		return
 	}
-	if session.delete_overlay || session.awaiting_delete {
+	if session.delete_overlay || session.awaiting_delete || session.name_overlay {
 		return
 	}
 	if !session_can_create_character(session) {
@@ -405,18 +424,128 @@ session_open_create_overlay :: proc(session: ^ClientSession) {
 		session.create_error = strings.clone("character limit reached")
 		return
 	}
+	clear_create_draft(session)
+	delete(session.name_error)
+	session.name_error = ""
 	session.create_overlay = true
 }
 
 session_close_create_overlay :: proc(session: ^ClientSession) {
 	session.create_overlay = false
+	session.name_overlay = false
+	clear_create_draft(session)
+	delete(session.name_error)
+	session.name_error = ""
+}
+
+session_begin_character_name :: proc(session: ^ClientSession, char_type: string) {
+	if !session.create_overlay {
+		return
+	}
+	if !session.authenticated || !session.have_characters {
+		return
+	}
+	if len(char_type) == 0 || len(char_type) > MAX_CHAR_TYPE_LEN {
+		return
+	}
+	copy(session.create_type[:], transmute([]u8)char_type)
+	session.create_type_len = len(char_type)
+	session.create_name_len = 0
+	if char_type == CHAR_CREATE_TYPE_WARDEN {
+		default_name := CHAR_CREATE_WARDEN_DEFAULT_NAME
+		copy(session.create_name[:], transmute([]u8)default_name)
+		session.create_name_len = len(default_name)
+	}
+	delete(session.name_error)
+	session.name_error = ""
+	session.create_overlay = false
+	session.name_overlay = true
+}
+
+session_create_type :: proc(session: ^ClientSession) -> string {
+	if session.create_type_len <= 0 {
+		return ""
+	}
+	return string(session.create_type[:session.create_type_len])
+}
+
+session_create_name :: proc(session: ^ClientSession) -> string {
+	if session.create_name_len <= 0 {
+		return ""
+	}
+	return string(session.create_name[:session.create_name_len])
+}
+
+session_append_create_name :: proc(session: ^ClientSession, text: string) {
+	if !session.name_overlay || session.awaiting_create {
+		return
+	}
+	for i in 0 ..< len(text) {
+		c := text[i]
+		if c < 32 {
+			continue
+		}
+		if !create_name_char_ok(c) {
+			set_name_error(session, "character name may only use letters, numbers, and underscores")
+			return
+		}
+		if session.create_name_len >= MAX_CREATE_NAME_LEN {
+			set_name_error(session, "character name must be under 15 characters")
+			return
+		}
+		session.create_name[session.create_name_len] = c
+		session.create_name_len += 1
+		delete(session.name_error)
+		session.name_error = ""
+	}
+}
+
+session_backspace_create_name :: proc(session: ^ClientSession) {
+	if !session.name_overlay || session.awaiting_create || session.create_name_len <= 0 {
+		return
+	}
+	session.create_name_len -= 1
+	delete(session.name_error)
+	session.name_error = ""
+}
+
+character_create_name_error :: proc(name: string) -> string {
+	if len(name) == 0 {
+		return "character name is required"
+	}
+	if len(name) > MAX_CREATE_NAME_LEN {
+		return "character name must be under 15 characters"
+	}
+	for i in 0 ..< len(name) {
+		if !create_name_char_ok(name[i]) {
+			return "character name may only use letters, numbers, and underscores"
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+create_name_char_ok :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+@(private = "file")
+set_name_error :: proc(session: ^ClientSession, reason: string) {
+	delete(session.name_error)
+	session.name_error = strings.clone(reason)
+}
+
+@(private = "file")
+clear_create_draft :: proc(session: ^ClientSession) {
+	session.create_type_len = 0
+	session.create_name_len = 0
 }
 
 session_open_delete_overlay :: proc(session: ^ClientSession, char_id: string) {
 	if !session.authenticated || !session.have_characters || len(char_id) == 0 {
 		return
 	}
-	if session.create_overlay || session.awaiting_delete {
+	if session.create_overlay || session.name_overlay || session.awaiting_delete {
 		return
 	}
 	clear_delete_target(session)
@@ -450,11 +579,11 @@ session_confirm_delete_character :: proc(session: ^ClientSession) {
 }
 
 session_any_overlay :: proc(session: ^ClientSession) -> bool {
-	return session.create_overlay || session.delete_overlay
+	return session.create_overlay || session.name_overlay || session.delete_overlay
 }
 
-session_confirm_create_character :: proc(session: ^ClientSession, char_type: string) {
-	if !session.create_overlay {
+session_confirm_create_character :: proc(session: ^ClientSession) {
+	if !session.name_overlay {
 		return
 	}
 	if !session.authenticated || !session.have_characters {
@@ -463,18 +592,26 @@ session_confirm_create_character :: proc(session: ^ClientSession, char_type: str
 	if !session_can_create_character(session) {
 		delete(session.create_error)
 		session.create_error = strings.clone("character limit reached")
-		session.create_overlay = false
+		session_close_create_overlay(session)
 		return
 	}
 	if session.awaiting_create {
 		return
 	}
-	if send_char_create(session, char_type) {
+	char_type := session_create_type(session)
+	char_name := session_create_name(session)
+	if err := character_create_name_error(char_name); err != "" {
+		set_name_error(session, err)
+		return
+	}
+	if send_char_create(session, char_type, char_name) {
 		session.awaiting_create = true
-		session.create_overlay = false
+		session.name_overlay = false
 		delete(session.create_error)
 		session.create_error = ""
-		clog.debug("Sent character create type", char_type)
+		delete(session.name_error)
+		session.name_error = ""
+		clog.debug("Sent character create type", char_type, "name", char_name)
 	}
 }
 
@@ -504,15 +641,22 @@ send_char_list_req :: proc(session: ^ClientSession) -> bool {
 }
 
 @(private = "file")
-send_char_create :: proc(session: ^ClientSession, char_type: string) -> bool {
+send_char_create :: proc(session: ^ClientSession, char_type, char_name: string) -> bool {
 	if len(char_type) == 0 || len(char_type) > MAX_CHAR_TYPE_LEN {
 		clog.error("Invalid character type")
 		return false
 	}
-	body: [2 + MAX_CHAR_TYPE_LEN]u8
+	if err := character_create_name_error(char_name); err != "" {
+		clog.error("Invalid character name:", err)
+		return false
+	}
+	body: [4 + MAX_CHAR_TYPE_LEN + MAX_CREATE_NAME_LEN]u8
 	u16le_to(body[0:2], u16(len(char_type)))
 	copy(body[2:], transmute([]u8)char_type)
-	return send_envelope(session, NET_KIND_CHAR_CREATE, body[:2 + len(char_type)])
+	name_off := 2 + len(char_type)
+	u16le_to(body[name_off:name_off + 2], u16(len(char_name)))
+	copy(body[name_off + 2:], transmute([]u8)char_name)
+	return send_envelope(session, NET_KIND_CHAR_CREATE, body[:name_off + 2 + len(char_name)])
 }
 
 @(private = "file")
@@ -724,6 +868,7 @@ clear_identity_state :: proc(session: ^ClientSession) {
 	session.awaiting_create = false
 	session.awaiting_delete = false
 	session.create_overlay = false
+	session.name_overlay = false
 	session.delete_overlay = false
 	session.authenticated = false
 	session.have_characters = false
@@ -735,8 +880,11 @@ clear_identity_state :: proc(session: ^ClientSession) {
 	session.auth_error = ""
 	delete(session.create_error)
 	session.create_error = ""
+	delete(session.name_error)
+	session.name_error = ""
 	delete(session.delete_error)
 	session.delete_error = ""
+	clear_create_draft(session)
 	clear_delete_target(session)
 	clear_characters(session)
 }

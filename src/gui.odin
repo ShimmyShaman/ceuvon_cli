@@ -38,8 +38,14 @@ CHAR_DELETE_OVERLAY_W :: f32(340)
 CHAR_DELETE_OVERLAY_H :: f32(150)
 CHAR_DELETE_BTN_W :: f32(120)
 CHAR_DELETE_BTN_H :: f32(48)
+CHAR_NAME_OVERLAY_W :: f32(560)
+CHAR_NAME_OVERLAY_H :: f32(230)
+CHAR_NAME_FIELD_H :: f32(42)
+CHAR_NAME_BTN_W :: f32(120)
+CHAR_NAME_BTN_H :: f32(48)
 CHAR_ACTION_R :: f32(18)
 CHAR_CREATE_TYPE_WARDEN :: "Warden"
+CHAR_CREATE_WARDEN_DEFAULT_NAME :: "Avalon"
 
 GUI_COLOR_PANEL :: [4]f32{0.08, 0.085, 0.09, 0.94}
 GUI_COLOR_ROW :: [4]f32{0.12, 0.125, 0.13, 1}
@@ -108,6 +114,15 @@ GUI :: struct {
 	delete_cancel_w:  f32,
 	delete_cancel_h:  f32,
 	delete_overlay_on: bool,
+	name_overlay_on:  bool,
+	name_confirm_x:   f32,
+	name_confirm_y:   f32,
+	name_confirm_w:   f32,
+	name_confirm_h:   f32,
+	name_cancel_x:    f32,
+	name_cancel_y:    f32,
+	name_cancel_w:    f32,
+	name_cancel_h:    f32,
 	row_count:        int,
 	row_x:            [MAX_CHARACTERS + 1]f32,
 	row_y:            [MAX_CHARACTERS + 1]f32,
@@ -165,6 +180,7 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 	gui.play_btn_on = false
 	gui.delete_btn_on = false
 	gui.delete_overlay_on = false
+	gui.name_overlay_on = false
 	gui.row_count = 0
 	clear(&gui.vertices)
 	append_fps_counter(&gui.vertices, gui.displayed_fps, update_ms, render_ms, width, height)
@@ -180,6 +196,8 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 		append_character_list(gui, session, width, height)
 		if session.create_overlay {
 			append_create_overlay(gui, width, height)
+		} else if session.name_overlay {
+			append_name_overlay(gui, session, width, height)
 		} else if session.delete_overlay {
 			append_delete_overlay(gui, width, height)
 		}
@@ -223,10 +241,29 @@ gui_handle_lobby_click :: proc(gui: ^GUI, session: ^ClientSession, window: ^sdl.
 		   py >= gui.overlay_btn_y &&
 		   px < gui.overlay_btn_x + gui.overlay_btn_w &&
 		   py < gui.overlay_btn_y + gui.overlay_btn_h {
-			session_confirm_create_character(session, CHAR_CREATE_TYPE_WARDEN)
+			session_begin_character_name(session, CHAR_CREATE_TYPE_WARDEN)
 			return true
 		}
 		session_close_create_overlay(session)
+		return true
+	}
+	if session.name_overlay {
+		if gui.name_overlay_on {
+			if px >= gui.name_confirm_x &&
+			   py >= gui.name_confirm_y &&
+			   px < gui.name_confirm_x + gui.name_confirm_w &&
+			   py < gui.name_confirm_y + gui.name_confirm_h {
+				session_confirm_create_character(session)
+				return true
+			}
+			if px >= gui.name_cancel_x &&
+			   py >= gui.name_cancel_y &&
+			   px < gui.name_cancel_x + gui.name_cancel_w &&
+			   py < gui.name_cancel_y + gui.name_cancel_h {
+				session_close_create_overlay(session)
+				return true
+			}
+		}
 		return true
 	}
 	if session.delete_overlay {
@@ -599,6 +636,90 @@ append_create_overlay :: proc(gui: ^GUI, width, height: u32) {
 	gui.overlay_btn_y = btn_y
 	gui.overlay_btn_w = btn_w
 	gui.overlay_btn_h = btn_h
+}
+
+@(private = "file")
+append_name_overlay :: proc(gui: ^GUI, session: ^ClientSession, width, height: u32) {
+	vertices := &gui.vertices
+	append_gui_quad(vertices, 0, 0, f32(width), f32(height), GUI_COLOR_DIM)
+
+	panel_w := CHAR_NAME_OVERLAY_W
+	panel_h := CHAR_NAME_OVERLAY_H
+	panel_x := max(f32(0), (f32(width) - panel_w) * 0.5)
+	panel_y := max(f32(0), (f32(height) - panel_h) * 0.5)
+	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, GUI_COLOR_PANEL)
+
+	prompt_buf: [64]u8
+	char_type := session_create_type(session)
+	prompt := "Name your character"
+	if len(char_type) > 0 {
+		prompt = fmt.bprintf(prompt_buf[:], "Name your %s", char_type)
+	}
+	scale := f32(1.7)
+	tw := f32(easy_font.width(prompt)) * scale
+	append_gui_text_color(vertices, panel_x + (panel_w - tw) * 0.5, panel_y + 22, prompt, scale, GUI_COLOR_TEXT)
+
+	field_x := panel_x + 24
+	field_y := panel_y + 64
+	field_w := panel_w - 48
+	field_h := CHAR_NAME_FIELD_H
+	append_gui_quad(vertices, field_x, field_y, field_w, field_h, GUI_COLOR_ROW)
+
+	name := session_create_name(session)
+	shown_buf: [MAX_CREATE_NAME_LEN + 2]u8
+	shown := name
+	if session.name_overlay && !session.awaiting_create {
+		shown = fmt.bprintf(shown_buf[:], "%s_", name)
+	}
+	name_scale := f32(1.8)
+	name_h := f32(easy_font.height(shown if len(shown) > 0 else "_")) * name_scale
+	append_gui_text_color(vertices, field_x + 12, field_y + (field_h - name_h) * 0.5, shown, name_scale, GUI_COLOR_TEXT)
+
+	if session.name_error != "" {
+		err_scale := f32(1.25)
+		err := session.name_error
+		ew := f32(easy_font.width(err)) * err_scale
+		append_gui_text_color(
+			vertices,
+			panel_x + max((panel_w - ew) * 0.5, 12),
+			field_y + field_h + 12,
+			err,
+			err_scale,
+			GUI_COLOR_INFO,
+		)
+	}
+
+	btn_w := CHAR_NAME_BTN_W
+	btn_h := CHAR_NAME_BTN_H
+	gap := f32(16)
+	pair_w := btn_w * 2 + gap
+	btn_y := panel_y + panel_h - 22 - btn_h
+	confirm_x := panel_x + (panel_w - pair_w) * 0.5
+	cancel_x := confirm_x + btn_w + gap
+	append_gui_quad(vertices, confirm_x, btn_y, btn_w, btn_h, GUI_COLOR_CONFIRM)
+	append_gui_quad(vertices, cancel_x, btn_y, btn_w, btn_h, GUI_COLOR_BTN)
+	btn_scale := f32(1.6)
+	confirm := "Confirm"
+	cancel := "Cancel"
+	if session.awaiting_create {
+		confirm = "Creating..."
+	}
+	cw := f32(easy_font.width(confirm)) * btn_scale
+	ch := f32(easy_font.height(confirm)) * btn_scale
+	xw := f32(easy_font.width(cancel)) * btn_scale
+	xh := f32(easy_font.height(cancel)) * btn_scale
+	append_gui_text_color(vertices, confirm_x + (btn_w - cw) * 0.5, btn_y + (btn_h - ch) * 0.5, confirm, btn_scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, cancel_x + (btn_w - xw) * 0.5, btn_y + (btn_h - xh) * 0.5, cancel, btn_scale, GUI_COLOR_TEXT)
+
+	gui.name_overlay_on = true
+	gui.name_confirm_x = confirm_x
+	gui.name_confirm_y = btn_y
+	gui.name_confirm_w = btn_w
+	gui.name_confirm_h = btn_h
+	gui.name_cancel_x = cancel_x
+	gui.name_cancel_y = btn_y
+	gui.name_cancel_w = btn_w
+	gui.name_cancel_h = btn_h
 }
 
 @(private = "file")

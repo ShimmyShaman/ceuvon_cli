@@ -156,7 +156,7 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 		case .KEY_DOWN:
 			#partial switch event.key.scancode {
 			case .ESCAPE:
-				if apd.session.screen == .Lobby && apd.session.create_overlay {
+				if apd.session.screen == .Lobby && (apd.session.create_overlay || apd.session.name_overlay) {
 					session_close_create_overlay(&apd.session)
 					continue
 				}
@@ -165,8 +165,22 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 					continue
 				}
 				return true
+			case .BACKSPACE, .KP_BACKSPACE:
+				if apd.session.screen == .Lobby && apd.session.name_overlay {
+					session_backspace_create_name(&apd.session)
+					continue
+				}
+			case .RETURN, .KP_ENTER:
+				if apd.session.screen == .Lobby && apd.session.name_overlay {
+					session_confirm_create_character(&apd.session)
+					continue
+				}
 			case .F4:
 				return true
+			}
+		case .TEXT_INPUT:
+			if apd.session.screen == .Lobby && apd.session.name_overlay && event.text.text != nil {
+				session_append_create_name(&apd.session, string(event.text.text))
 			}
 		case .MOUSE_BUTTON_DOWN:
 			if event.button.button == sdl.BUTTON_LEFT && event.button.down {
@@ -187,7 +201,21 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 			}
 		}
 	}
+	sync_name_text_input(apd)
 	return false
+}
+
+sync_name_text_input :: proc(apd: ^AppData) {
+	if apd.window == nil {
+		return
+	}
+	want := apd.session.screen == .Lobby && apd.session.name_overlay
+	active := sdl.TextInputActive(apd.window)
+	if want && !active {
+		_ = sdl.StartTextInput(apd.window)
+	} else if !want && active {
+		_ = sdl.StopTextInput(apd.window)
+	}
 }
 
 render_frame :: proc(apd: ^AppData) -> (apr: AppResultType) {
