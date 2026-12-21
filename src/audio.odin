@@ -6,7 +6,7 @@ import "core:strings"
 
 import ma "vendor:miniaudio"
 
-import clog "logging"
+import clog "shared:logging"
 
 // Player cues loaded from ass/sfx. Each effect is its own sound, so a pickup
 // and a return in the same frame both play. Restarting one rewinds that clip only.

@@ -41,6 +41,25 @@ update_camera :: proc(camera: ^Camera, aspect: f32, target: [3]f32, yaw: f32) {
 	refresh_camera(camera, aspect)
 }
 
+update_rts_camera :: proc(camera: ^Camera, aspect: f32, target: [3]f32, yaw, distance: f32) {
+	camera.target = target
+	camera.yaw = yaw
+	camera.look_target_offset = {0, 0.4, 0}
+	horiz := [2]f32{math.sin(yaw), math.cos(yaw)}
+	camera.pos = target + {horiz.x * distance, distance * 0.82, horiz.y * distance}
+	camera.look_dir = la.normalize(target + camera.look_target_offset - camera.pos)
+	camera.view = la.matrix4_look_at(camera.pos, target + camera.look_target_offset, camera.up)
+	proj := la.matrix4_perspective(camera.fov, aspect, camera.near_plane, camera.far_plane)
+	depth_fit := la.Matrix4f32{
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 0.5, 0.5,
+		0, 0, 0, 1,
+	}
+	camera.proj = depth_fit * proj
+	camera.view_proj = camera.proj * camera.view
+}
+
 camera_view_proj :: proc(camera: ^Camera) -> la.Matrix4f32 {
 	return camera.view_proj
 }

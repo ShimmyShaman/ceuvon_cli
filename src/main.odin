@@ -7,7 +7,7 @@ import "core:time"
 
 import sdl "vendor:sdl3"
 
-import clog "logging"
+import clog "shared:logging"
 
 main :: proc() {
 	clog.create_logger("log.txt")
@@ -77,6 +77,7 @@ game_loop :: proc(apd: ^AppData) -> (apr: AppResultType) {
 			break
 		}
 		poll_session(&apd.session)
+		sync_rts_session(apd)
 
 		update_mark := time.tick_now()
 		w, h: i32
@@ -84,7 +85,7 @@ game_loop :: proc(apd: ^AppData) -> (apr: AppResultType) {
 		if apd.window != nil && sdl.GetWindowSizeInPixels(apd.window, &w, &h) && h > 0 {
 			aspect = f32(w) / f32(h)
 		}
-		update_world(&apd.world, apd.gt, aspect)
+		update_world(&apd.world, apd.gt, aspect, apd.window, apd.session.screen == .Rts)
 		update_dt := time.tick_since(update_mark)
 
 		render_mark := time.tick_now()
@@ -156,12 +157,22 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 		case .KEY_DOWN:
 			#partial switch event.key.scancode {
 			case .ESCAPE:
+				if apd.session.screen == .Rts {
+					if rts_handle_escape(&apd.world.rts) {
+						session_leave_rts(&apd.session)
+					}
+					continue
+				}
 				if apd.session.screen == .Lobby && (apd.session.create_overlay || apd.session.name_overlay) {
 					session_close_create_overlay(&apd.session)
 					continue
 				}
 				if apd.session.screen == .Lobby && apd.session.delete_overlay {
 					session_close_delete_overlay(&apd.session)
+					continue
+				}
+				if apd.session.screen == .Lobby && apd.session.loadout_overlay {
+					session_close_loadout_overlay(&apd.session)
 					continue
 				}
 				return true
@@ -183,6 +194,21 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 				session_append_create_name(&apd.session, string(event.text.text))
 			}
 		case .MOUSE_BUTTON_DOWN:
+			if apd.session.screen == .Rts {
+				px, py, ok := mouse_pixels_from_window(apd.window, event.button.x, event.button.y)
+				if !ok {
+					continue
+				}
+				if event.button.button == sdl.BUTTON_LEFT {
+					if gui_handle_rts_click(&apd.gui, &apd.world.rts, px, py) {
+						continue
+					}
+					rts_handle_left_down(&apd.world.rts, &apd.world.camera, px, py)
+				} else if event.button.button == sdl.BUTTON_RIGHT {
+					rts_handle_right_down(&apd.world.rts, &apd.world.camera, px, py)
+				}
+				continue
+			}
 			if event.button.button == sdl.BUTTON_LEFT && event.button.down {
 				if apd.session.screen == .Lobby &&
 				   gui_handle_lobby_click(&apd.gui, &apd.session, apd.window, event.button.x, event.button.y) {
@@ -195,8 +221,25 @@ update_input :: proc(apd: ^AppData) -> (do_end_loop: bool) {
 					session_on_button(&apd.session)
 				}
 			}
+		case .MOUSE_BUTTON_UP:
+			if apd.session.screen == .Rts && event.button.button == sdl.BUTTON_LEFT {
+				px, py, ok := mouse_pixels_from_window(apd.window, event.button.x, event.button.y)
+				if ok {
+					shift := sdl.GetModState() & {.LSHIFT, .RSHIFT} != {}
+					rts_handle_left_up(&apd.world.rts, &apd.world.camera, px, py, shift)
+				}
+			}
+		case .MOUSE_MOTION:
+			if apd.session.screen == .Rts {
+				px, py, ok := mouse_pixels_from_window(apd.window, event.motion.x, event.motion.y)
+				if ok {
+					rts_handle_mouse_move(&apd.world.rts, px, py)
+				}
+			}
 		case .MOUSE_WHEEL:
-			if apd.session.screen == .Lobby {
+			if apd.session.screen == .Rts {
+				rts_handle_wheel(&apd.world.rts, event.wheel.y)
+			} else if apd.session.screen == .Lobby {
 				gui_handle_lobby_wheel(&apd.session, event.wheel.y)
 			}
 		}
@@ -227,11 +270,45 @@ render_frame :: proc(apd: ^AppData) -> (apr: AppResultType) {
 	prepare_gui(apd, u32(w), u32(h)) or_return
 	gui := raw_data(apd.gui.vertices[:]) if len(apd.gui.vertices) > 0 else nil
 	view_proj := camera_view_proj(&apd.world.camera)
-	if ceuvon_render_frame(raw_data(&view_proj), raw_data(&apd.world.model), gui, u32(len(apd.gui.vertices)), u32(w), u32(h)) == 0 {
+	mesh := &apd.world.mesh
+	verts := raw_data(mesh.vertices[:]) if len(mesh.vertices) > 0 else nil
+	indices := raw_data(mesh.indices[:]) if len(mesh.indices) > 0 else nil
+	tris := raw_data(mesh.triangles[:]) if len(mesh.triangles) > 0 else nil
+	if ceuvon_render_frame(
+		raw_data(&view_proj),
+		raw_data(&apd.world.model),
+		verts,
+		u32(len(mesh.vertices)),
+		indices,
+		u32(len(mesh.indices)),
+		tris,
+		u32(len(mesh.triangles)),
+		gui,
+		u32(len(apd.gui.vertices)),
+		u32(w),
+		u32(h),
+	) == 0 {
 		clog.error("Forge frame failed:", cstring_to_string(ceuvon_render_last_error()))
 		apr = .RenderFailure
 	}
 	return
+}
+
+sync_rts_session :: proc(apd: ^AppData) {
+	if apd.session.screen == .Rts {
+		if !apd.world.rts.active {
+			rts_start(&apd.world.rts)
+		}
+		apd.world.rts.session = &apd.session
+		if apd.session.have_rts_state {
+			rts_apply_state(&apd.world.rts, apd.session.rts_state[:apd.session.rts_state_len])
+			apd.session.have_rts_state = false
+		}
+		return
+	}
+	if apd.world.rts.active {
+		rts_stop(&apd.world.rts)
+	}
 }
 
 @(private)

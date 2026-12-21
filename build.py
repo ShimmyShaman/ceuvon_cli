@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+SHARED_ROOT = os.path.abspath(os.path.join(ROOT, ".."))
 SRC_DIR = os.path.join(ROOT, "src")
 BIN_DIR = os.path.join(ROOT, "bin")
 NATIVE_DIR = os.path.join(ROOT, "native")
@@ -190,7 +191,7 @@ def build_src():
     out = os.path.join("bin", BIN_NAME)
     agility = os.path.join(NATIVE_DIR, "d3d12_agility.obj")
     result = subprocess.run(
-        [ODIN_PATH, "build", "src", "-debug", f"-out:{out}", f"-extra-linker-flags:{agility}"],
+        [ODIN_PATH, "build", "src", "-debug", f"-out:{out}", f"-collection:shared={SHARED_ROOT}", f"-extra-linker-flags:{agility}"],
         cwd=ROOT,
     )
     if result.returncode != 0:

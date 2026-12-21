@@ -10,6 +10,9 @@ float4 PS_MAIN(VSOutput In, SV_PrimitiveID(uint) primitiveId)
 {
     INIT_MAIN;
     // 0 is the clear value, so a stored id is one past the triangle index.
-    float encoded = float(primitiveId + 1u) / 255.0;
-    RETURN(float4(encoded, 0.0, 0.0, 1.0));
+    uint id = primitiveId + 1u;
+    float r = float(id & 255u) / 255.0;
+    float g = float((id >> 8u) & 255u) / 255.0;
+    float b = float((id >> 16u) & 255u) / 255.0;
+    RETURN(float4(r, g, b, 1.0));
 }

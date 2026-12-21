@@ -7,9 +7,9 @@ import "core:os"
 import "core:strings"
 import "core:time"
 
-import clog "logging"
+import clog "shared:logging"
 
-// Keep this packet layout identical in ceuvon_cli and ceuvon_srv.
+// Keep this packet layout identical in cli and srv.
 // Wire bytes, little-endian:
 //   magic C U V 1 | kind u8 | 3 zero pad bytes | nonce u32
 //   | client send time in milliseconds u32 | population u32
@@ -22,6 +22,24 @@ import clog "logging"
 //   magic | kind | pad[3] | session_id u32 | body_len u32 | body[body_len]
 // CHAR_CREATE body: type_len u16 | type bytes | name_len u16 | name bytes
 // Create names are 1-14 characters of letters, numbers, and underscores.
+//
+// RTS uses the same envelope. The server owns the match.
+// RTS_BEGIN / RTS_LEAVE / RTS_BEGIN_OK have an empty body.
+// RTS_BEGIN_FAIL body: reason_len u8 | reason bytes
+// RTS_CMD body starts with a command byte:
+//   MOVE   1 | n u8 | unit ids[n] | x i16 | z i16   positions are world * 100
+//   GATHER 2 | n u8 | unit ids[n] | node id u8
+//   ATTACK 3 | n u8 | unit ids[n] | enemy id u8
+//   BUILD  4 | kind u8 | x i16 | z i16
+//   TRAIN  5 | building id u8
+// RTS_STATE body:
+//   tick u32 | time_ms u32 | life u8 | defeated u8
+//   wood u16 | stone u16 | food u16
+//   unit_n u8 | enemy_n u8 | building_n u8 | node_n u8
+//   units:     slot u8 | kind u8 | x i16 | z i16 | hp u8
+//   enemies:   slot u8 | x i16 | z i16 | hp u8
+//   buildings: slot u8 | kind u8 | x i16 | z i16 | busy u8 | training u8
+//   nodes:     slot u8 | kind u8 | x i16 | z i16 | amount u8
 
 SESSION_PORT :: 47821
 SESSION_MAGIC :: u32le(0x31565543)
@@ -54,6 +72,19 @@ NET_KIND_CHAR_CREATE :: u8(11)
 NET_KIND_CHAR_CREATE_FAIL :: u8(12)
 NET_KIND_CHAR_DELETE :: u8(13)
 NET_KIND_CHAR_DELETE_FAIL :: u8(14)
+NET_KIND_RTS_BEGIN :: u8(15)
+NET_KIND_RTS_BEGIN_OK :: u8(16)
+NET_KIND_RTS_BEGIN_FAIL :: u8(17)
+NET_KIND_RTS_CMD :: u8(18)
+NET_KIND_RTS_STATE :: u8(19)
+NET_KIND_RTS_LEAVE :: u8(20)
+
+RTS_CMD_MOVE :: u8(1)
+RTS_CMD_GATHER :: u8(2)
+RTS_CMD_ATTACK :: u8(3)
+RTS_CMD_BUILD :: u8(4)
+RTS_CMD_TRAIN :: u8(5)
+RTS_POS_SCALE :: f32(100)
 
 NetDatagram :: struct {
 	magic:      u32le,
@@ -82,6 +113,7 @@ NetEnvelope :: struct {
 SessionScreen :: enum {
 	Connect,
 	Lobby,
+	Rts,
 }
 
 CharacterSummary :: struct {
@@ -100,13 +132,17 @@ ClientSession :: struct {
 	awaiting_chars:   bool,
 	awaiting_create:  bool,
 	awaiting_delete:  bool,
+	awaiting_rts:     bool,
 	create_overlay:   bool,
 	name_overlay:     bool,
 	delete_overlay:   bool,
+	loadout_overlay:  bool,
 	authenticated:    bool,
 	recv_warned:      bool,
 	have_status:      bool,
 	have_characters:  bool,
+	have_rts_state:   bool,
+	rts_state_len:    int,
 	session_id:       u32,
 	ping_seq:         u32,
 	ping_nonce:       u32,
@@ -132,6 +168,7 @@ ClientSession :: struct {
 	create_name:      [MAX_CREATE_NAME_LEN]u8,
 	create_name_len:  int,
 	characters:       [dynamic]CharacterSummary,
+	rts_state:        [MAX_DATAGRAM]u8,
 }
 
 init_session :: proc(apd: ^AppData) -> (apr: AppResultType) {
@@ -184,7 +221,7 @@ destroy_session :: proc(session: ^ClientSession) {
 }
 
 session_button_label :: proc(session: ^ClientSession) -> string {
-	if session.screen == .Lobby {
+	if session.screen == .Lobby || session.screen == .Rts {
 		return "Disconnect"
 	}
 	return "Begin"
@@ -203,7 +240,7 @@ session_on_button :: proc(session: ^ClientSession) {
 			session.awaiting = true
 			clog.debug("Sent connect, session", session.session_id)
 		}
-	case .Lobby:
+	case .Lobby, .Rts:
 		if send_session(session, NET_KIND_DISCONNECT, session.session_id, 0) {
 			reset_lobby_state(session)
 			session.screen = .Connect
@@ -253,7 +290,14 @@ recv_session :: proc(session: ^ClientSession) {
 			pkt: NetDatagram
 			mem.copy(&pkt, &buf[0], size_of(NetDatagram))
 			handle_lease_packet(session, pkt)
-		case NET_KIND_AUTH_OK, NET_KIND_AUTH_FAIL, NET_KIND_CHAR_LIST, NET_KIND_CHAR_CREATE_FAIL, NET_KIND_CHAR_DELETE_FAIL:
+		case NET_KIND_AUTH_OK,
+		     NET_KIND_AUTH_FAIL,
+		     NET_KIND_CHAR_LIST,
+		     NET_KIND_CHAR_CREATE_FAIL,
+		     NET_KIND_CHAR_DELETE_FAIL,
+		     NET_KIND_RTS_BEGIN_OK,
+		     NET_KIND_RTS_BEGIN_FAIL,
+		     NET_KIND_RTS_STATE:
 			handle_envelope(session, buf[:n])
 		}
 	}
@@ -278,7 +322,7 @@ handle_lease_packet :: proc(session: ^ClientSession, pkt: NetDatagram) {
 			clog.debug("Sent mock AUTH for", session.mock_alias)
 		}
 	case NET_KIND_PONG:
-		if session.screen != .Lobby || pkt.nonce != u32le(session.ping_nonce) || pkt.sent_ms != session.ping_sent_ms {
+		if (session.screen != .Lobby && session.screen != .Rts) || pkt.nonce != u32le(session.ping_nonce) || pkt.sent_ms != session.ping_sent_ms {
 			return
 		}
 		ms := time.duration_milliseconds(time.since(session.ping_sent))
@@ -357,6 +401,7 @@ handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
 		session.have_characters = true
 		session.create_overlay = false
 		session.name_overlay = false
+		session.loadout_overlay = false
 		clear_create_draft(session)
 		delete(session.create_error)
 		session.create_error = ""
@@ -390,6 +435,30 @@ handle_envelope :: proc(session: ^ClientSession, raw: []u8) {
 		delete(session.delete_error)
 		session.delete_error = reason
 		clog.error("Character delete failed:", reason)
+	case NET_KIND_RTS_BEGIN_OK:
+		if !session.awaiting_rts {
+			return
+		}
+		session.awaiting_rts = false
+		session.screen = .Rts
+		clog.info("Server accepted RTS begin")
+	case NET_KIND_RTS_BEGIN_FAIL:
+		reason, ok := decode_reason_body(body)
+		if !ok {
+			return
+		}
+		session.awaiting_rts = false
+		clog.error("RTS begin failed:", reason)
+	case NET_KIND_RTS_STATE:
+		if session.screen != .Rts && !session.awaiting_rts {
+			return
+		}
+		if len(body) > len(session.rts_state) {
+			return
+		}
+		copy(session.rts_state[:], body)
+		session.rts_state_len = len(body)
+		session.have_rts_state = true
 	}
 }
 
@@ -416,7 +485,7 @@ session_open_create_overlay :: proc(session: ^ClientSession) {
 	if !session.authenticated || !session.have_characters {
 		return
 	}
-	if session.delete_overlay || session.awaiting_delete || session.name_overlay {
+	if session.delete_overlay || session.awaiting_delete || session.name_overlay || session.loadout_overlay {
 		return
 	}
 	if !session_can_create_character(session) {
@@ -545,7 +614,7 @@ session_open_delete_overlay :: proc(session: ^ClientSession, char_id: string) {
 	if !session.authenticated || !session.have_characters || len(char_id) == 0 {
 		return
 	}
-	if session.create_overlay || session.name_overlay || session.awaiting_delete {
+	if session.create_overlay || session.name_overlay || session.awaiting_delete || session.loadout_overlay {
 		return
 	}
 	clear_delete_target(session)
@@ -579,7 +648,94 @@ session_confirm_delete_character :: proc(session: ^ClientSession) {
 }
 
 session_any_overlay :: proc(session: ^ClientSession) -> bool {
-	return session.create_overlay || session.name_overlay || session.delete_overlay
+	return session.create_overlay || session.name_overlay || session.delete_overlay || session.loadout_overlay
+}
+
+session_selected_character :: proc(session: ^ClientSession) -> (ch: CharacterSummary, ok: bool) {
+	idx := session.char_selected
+	if idx < 0 || idx >= len(session.characters) {
+		return
+	}
+	return session.characters[idx], true
+}
+
+session_selected_is_warden :: proc(session: ^ClientSession) -> bool {
+	ch, ok := session_selected_character(session)
+	return ok && ch.type == CHAR_CREATE_TYPE_WARDEN
+}
+
+session_open_loadout_overlay :: proc(session: ^ClientSession) {
+	if !session.authenticated || !session.have_characters {
+		return
+	}
+	if session.create_overlay || session.name_overlay || session.delete_overlay || session.awaiting_delete || session.awaiting_create {
+		return
+	}
+	if !session_selected_is_warden(session) {
+		return
+	}
+	session.loadout_overlay = true
+	clog.debug("Opened warden loadout")
+}
+
+session_close_loadout_overlay :: proc(session: ^ClientSession) {
+	session.loadout_overlay = false
+	clog.debug("Closed warden loadout")
+}
+
+// Non-warden Play still has no world. Warden Begin asks the server to start the RTS.
+session_continue_play :: proc(session: ^ClientSession) {
+	ch, ok := session_selected_character(session)
+	if !ok {
+		return
+	}
+	clog.debug("Play", ch.name, "type", ch.type, "stays in the lobby; world entry is only implemented for Warden RTS")
+}
+
+session_on_play :: proc(session: ^ClientSession) {
+	if session_selected_is_warden(session) {
+		session_open_loadout_overlay(session)
+		return
+	}
+	session_continue_play(session)
+}
+
+session_begin_loadout :: proc(session: ^ClientSession) {
+	if !session.loadout_overlay {
+		return
+	}
+	ch, ok := session_selected_character(session)
+	session.loadout_overlay = false
+	if !ok || ch.type != CHAR_CREATE_TYPE_WARDEN {
+		session_continue_play(session)
+		return
+	}
+	if session.awaiting_rts {
+		return
+	}
+	if send_envelope(session, NET_KIND_RTS_BEGIN, nil) {
+		session.awaiting_rts = true
+		clog.info("Begin requested RTS for", ch.name)
+	}
+}
+
+session_leave_rts :: proc(session: ^ClientSession) {
+	if session.screen != .Rts && !session.awaiting_rts {
+		return
+	}
+	_ = send_envelope(session, NET_KIND_RTS_LEAVE, nil)
+	session.awaiting_rts = false
+	session.have_rts_state = false
+	session.rts_state_len = 0
+	session.screen = .Lobby
+	clog.info("Left RTS, returned to lobby")
+}
+
+session_send_rts_cmd :: proc(session: ^ClientSession, body: []u8) -> bool {
+	if session.screen != .Rts || len(body) == 0 {
+		return false
+	}
+	return send_envelope(session, NET_KIND_RTS_CMD, body)
 }
 
 session_confirm_create_character :: proc(session: ^ClientSession) {
@@ -741,7 +897,7 @@ decode_char_list :: proc(body: []u8) -> (chars: [dynamic]CharacterSummary, ok: b
 
 @(private = "file")
 send_lobby_ping :: proc(session: ^ClientSession) {
-	if session.screen != .Lobby {
+	if session.screen != .Lobby && session.screen != .Rts {
 		return
 	}
 
@@ -867,9 +1023,13 @@ clear_identity_state :: proc(session: ^ClientSession) {
 	session.awaiting_chars = false
 	session.awaiting_create = false
 	session.awaiting_delete = false
+	session.awaiting_rts = false
+	session.have_rts_state = false
+	session.rts_state_len = 0
 	session.create_overlay = false
 	session.name_overlay = false
 	session.delete_overlay = false
+	session.loadout_overlay = false
 	session.authenticated = false
 	session.have_characters = false
 	session.char_selected = -1

@@ -6,7 +6,7 @@ import "core:math"
 import easy_font "vendor:stb/easy_font"
 import sdl "vendor:sdl3"
 
-import clog "logging"
+import clog "shared:logging"
 
 // Immediate-mode 2D overlay drawn from render_frame after the 3D world.
 // The FPS counter is pinned to the top right.
@@ -43,6 +43,10 @@ CHAR_NAME_OVERLAY_H :: f32(230)
 CHAR_NAME_FIELD_H :: f32(42)
 CHAR_NAME_BTN_W :: f32(120)
 CHAR_NAME_BTN_H :: f32(48)
+LOADOUT_INSET :: f32(36)
+LOADOUT_BTN_W :: f32(160)
+LOADOUT_BTN_H :: f32(52)
+LOADOUT_BTN_INSET :: f32(24)
 CHAR_ACTION_R :: f32(18)
 CHAR_CREATE_TYPE_WARDEN :: "Warden"
 CHAR_CREATE_WARDEN_DEFAULT_NAME :: "Avalon"
@@ -123,6 +127,37 @@ GUI :: struct {
 	name_cancel_y:    f32,
 	name_cancel_w:    f32,
 	name_cancel_h:    f32,
+	loadout_on:       bool,
+	loadout_begin_x:  f32,
+	loadout_begin_y:  f32,
+	loadout_begin_w:  f32,
+	loadout_begin_h:  f32,
+	loadout_cancel_x: f32,
+	loadout_cancel_y: f32,
+	loadout_cancel_w: f32,
+	loadout_cancel_h: f32,
+	rts_on:           bool,
+	rts_build_x:      f32,
+	rts_build_y:      f32,
+	rts_build_w:      f32,
+	rts_build_h:      f32,
+	rts_house_x:      f32,
+	rts_house_y:      f32,
+	rts_house_w:      f32,
+	rts_house_h:      f32,
+	rts_gather_x:     f32,
+	rts_gather_y:     f32,
+	rts_gather_w:     f32,
+	rts_gather_h:     f32,
+	rts_barracks_x:   f32,
+	rts_barracks_y:   f32,
+	rts_barracks_w:   f32,
+	rts_barracks_h:   f32,
+	rts_train_x:      f32,
+	rts_train_y:      f32,
+	rts_train_w:      f32,
+	rts_train_h:      f32,
+	rts_train_on:     bool,
 	row_count:        int,
 	row_x:            [MAX_CHARACTERS + 1]f32,
 	row_y:            [MAX_CHARACTERS + 1]f32,
@@ -162,7 +197,7 @@ prepare_gui :: proc(apd: ^AppData, width, height: u32) -> (apr: AppResultType) {
 	}
 
 	sample_gui_fps(gui, apd.gt.deltaf)
-	build_gui_vertices(gui, width, height, apd.gt.update_ms, apd.gt.render_ms, &apd.session)
+	build_gui_vertices(gui, width, height, apd.gt.update_ms, apd.gt.render_ms, &apd.session, &apd.world.rts)
 	if len(gui.vertices) > GUI_MAX_VERTICES {
 		clog.error("GUI vertex buffer is too small for this frame")
 		apr = .RenderFailure
@@ -171,7 +206,7 @@ prepare_gui :: proc(apd: ^AppData, width, height: u32) -> (apr: AppResultType) {
 }
 
 @(private = "file")
-build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: f32, session: ^ClientSession) {
+build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: f32, session: ^ClientSession, rts: ^Rts) {
 	gui.screen_w = width
 	gui.screen_h = height
 	gui.char_list_active = false
@@ -181,9 +216,16 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 	gui.delete_btn_on = false
 	gui.delete_overlay_on = false
 	gui.name_overlay_on = false
+	gui.loadout_on = false
+	gui.rts_on = false
+	gui.rts_train_on = false
 	gui.row_count = 0
 	clear(&gui.vertices)
 	append_fps_counter(&gui.vertices, gui.displayed_fps, update_ms, render_ms, width, height)
+	if session.screen == .Rts {
+		append_rts_hud(gui, rts, width, height)
+		return
+	}
 	lobby := session.screen == .Lobby
 	x, y, w, h := session_button_rect(width, height, lobby)
 	gui.button_x = x
@@ -200,6 +242,8 @@ build_gui_vertices :: proc(gui: ^GUI, width, height: u32, update_ms, render_ms: 
 			append_name_overlay(gui, session, width, height)
 		} else if session.delete_overlay {
 			append_delete_overlay(gui, width, height)
+		} else if session.loadout_overlay {
+			append_loadout_overlay(gui, width, height)
 		}
 	}
 }
@@ -286,13 +330,32 @@ gui_handle_lobby_click :: proc(gui: ^GUI, session: ^ClientSession, window: ^sdl.
 		session_close_delete_overlay(session)
 		return true
 	}
+	if session.loadout_overlay {
+		if gui.loadout_on {
+			if px >= gui.loadout_begin_x &&
+			   py >= gui.loadout_begin_y &&
+			   px < gui.loadout_begin_x + gui.loadout_begin_w &&
+			   py < gui.loadout_begin_y + gui.loadout_begin_h {
+				session_begin_loadout(session)
+				return true
+			}
+			if px >= gui.loadout_cancel_x &&
+			   py >= gui.loadout_cancel_y &&
+			   px < gui.loadout_cancel_x + gui.loadout_cancel_w &&
+			   py < gui.loadout_cancel_y + gui.loadout_cancel_h {
+				session_close_loadout_overlay(session)
+				return true
+			}
+		}
+		return true
+	}
 
 	if !gui.char_list_active {
 		return false
 	}
 
 	if gui.play_btn_on && point_in_circle(px, py, gui.play_btn_x, gui.play_btn_y, gui.play_btn_r) {
-		// Play is intentionally not implemented yet.
+		session_on_play(session)
 		return true
 	}
 	if gui.delete_btn_on && point_in_circle(px, py, gui.delete_btn_x, gui.delete_btn_y, gui.delete_btn_r) {
@@ -334,6 +397,27 @@ gui_handle_lobby_click :: proc(gui: ^GUI, session: ^ClientSession, window: ^sdl.
 	return false
 }
 
+gui_handle_rts_click :: proc(gui: ^GUI, rts: ^Rts, px, py: f32) -> bool {
+	if !gui.rts_on {
+		return false
+	}
+	if px >= gui.rts_build_x && py >= gui.rts_build_y && px < gui.rts_build_x + gui.rts_build_w && py < gui.rts_build_y + gui.rts_build_h {
+		rts_toggle_build_menu(rts)
+		return true
+	}
+	if rts.build_menu {
+		if px >= gui.rts_house_x && py >= gui.rts_house_y && px < gui.rts_house_x + gui.rts_house_w && py < gui.rts_house_y + gui.rts_house_h {
+			rts_choose_building(rts, .House)
+			return true
+		}
+		if px >= gui.rts_gather_x && py >= gui.rts_gather_y && px < gui.rts_gather_x + gui.rts_gather_w && py < gui.rts_gather_y + gui.rts_gather_h {
+			rts_choose_building(rts, .GathererHut)
+			return true
+		}
+	}
+	return false
+}
+
 gui_handle_lobby_wheel :: proc(session: ^ClientSession, dy: f32) {
 	if session_any_overlay(session) {
 		return
@@ -356,6 +440,105 @@ gui_handle_lobby_wheel :: proc(session: ^ClientSession, dy: f32) {
 	if session.char_scroll > max_scroll {
 		session.char_scroll = max_scroll
 	}
+}
+
+@(private = "file")
+append_rts_hud :: proc(gui: ^GUI, rts: ^Rts, width, height: u32) {
+	vertices := &gui.vertices
+	gui.rts_on = true
+
+	wood_buf, stone_buf, food_buf, pop_buf, life_buf, time_buf: [48]u8
+	wood := fmt.bprintf(wood_buf[:], "Wood %d", rts.wood)
+	stone := fmt.bprintf(stone_buf[:], "Stone %d", rts.stone)
+	food := fmt.bprintf(food_buf[:], "Food %d", rts.food)
+	pop := fmt.bprintf(pop_buf[:], "Pop %d/%d", rts_pop_used(rts), rts_pop_cap(rts))
+	life := fmt.bprintf(life_buf[:], "Life %d", int(rts.life + 0.5))
+	minutes := int(rts.time) / 60
+	seconds := int(rts.time) % 60
+	clock := fmt.bprintf(time_buf[:], "%d:%02d", minutes, seconds)
+
+	scale := f32(1.7)
+	line_h := f32(easy_font.height(wood)) * scale + 4
+	panel_w := f32(220)
+	panel_h := line_h * 6 + 20
+	append_gui_quad(vertices, GUI_MARGIN, GUI_MARGIN, panel_w, panel_h, {0.08, 0.085, 0.09, 0.88})
+	tx := GUI_MARGIN + 12
+	ty := GUI_MARGIN + 10
+	append_gui_text_color(vertices, tx, ty, wood, scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, tx, ty + line_h, stone, scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, tx, ty + line_h * 2, food, scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, tx, ty + line_h * 3, pop, scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, tx, ty + line_h * 4, life, scale, GUI_COLOR_INFO)
+	append_gui_text_color(vertices, tx, ty + line_h * 5, clock, scale, GUI_COLOR_TEXT)
+
+	hint := "WASD pan  Wheel zoom  Esc lobby"
+	if rts.placing != .None {
+		hint = "Left click place  Right click cancel"
+	} else if rts.defeated {
+		hint = "Settlement fallen  Esc lobby"
+	}
+	hint_scale := f32(1.45)
+	hw := f32(easy_font.width(hint)) * hint_scale
+	append_gui_text_color(vertices, (f32(width) - hw) * 0.5, GUI_MARGIN, hint, hint_scale, GUI_COLOR_TEXT)
+
+	build_w := f32(160)
+	build_h := f32(52)
+	build_x := (f32(width) - build_w) * 0.5
+	build_y := f32(height) - GUI_MARGIN - build_h
+	append_gui_quad(vertices, build_x, build_y, build_w, build_h, GUI_COLOR_BTN)
+	build_label := "Build"
+	bw := f32(easy_font.width(build_label)) * 1.7
+	bh := f32(easy_font.height(build_label)) * 1.7
+	append_gui_text_color(vertices, build_x + (build_w - bw) * 0.5, build_y + (build_h - bh) * 0.5, build_label, 1.7, GUI_COLOR_TEXT)
+	gui.rts_build_x = build_x
+	gui.rts_build_y = build_y
+	gui.rts_build_w = build_w
+	gui.rts_build_h = build_h
+
+	if rts.build_menu {
+		opt_w := f32(230)
+		opt_h := f32(48)
+		gap := f32(10)
+		total := opt_w * 2 + gap
+		ox := (f32(width) - total) * 0.5
+		oy := build_y - gap - opt_h
+		append_rts_option(gui, ox, oy, opt_w, opt_h, "House  20w", rts_can_afford(rts, .House), rts.placing == .House)
+		append_rts_option(gui, ox + opt_w + gap, oy, opt_w, opt_h, "Gatherer's Hut  25w 10s", rts_can_afford(rts, .GathererHut), rts.placing == .GathererHut)
+		gui.rts_house_x = ox
+		gui.rts_house_y = oy
+		gui.rts_house_w = opt_w
+		gui.rts_house_h = opt_h
+		gui.rts_gather_x = ox + opt_w + gap
+		gui.rts_gather_y = oy
+		gui.rts_gather_w = opt_w
+		gui.rts_gather_h = opt_h
+	}
+
+	if rts.dragging {
+		x0 := min(rts.drag_x0, rts.drag_x1)
+		y0 := min(rts.drag_y0, rts.drag_y1)
+		x1 := max(rts.drag_x0, rts.drag_x1)
+		y1 := max(rts.drag_y0, rts.drag_y1)
+		append_gui_quad(vertices, x0, y0, x1 - x0, 2, GUI_COLOR_SELECT)
+		append_gui_quad(vertices, x0, y1 - 2, x1 - x0, 2, GUI_COLOR_SELECT)
+		append_gui_quad(vertices, x0, y0, 2, y1 - y0, GUI_COLOR_SELECT)
+		append_gui_quad(vertices, x1 - 2, y0, 2, y1 - y0, GUI_COLOR_SELECT)
+	}
+}
+
+@(private = "file")
+append_rts_option :: proc(gui: ^GUI, x, y, w, h: f32, label: string, afford, selected: bool) {
+	color := GUI_COLOR_BTN
+	if selected {
+		color = GUI_COLOR_CONFIRM
+	} else if !afford {
+		color = {0.16, 0.16, 0.17, 1}
+	}
+	append_gui_quad(&gui.vertices, x, y, w, h, color)
+	scale := f32(1.35)
+	tw := f32(easy_font.width(label)) * scale
+	th := f32(easy_font.height(label)) * scale
+	append_gui_text_color(&gui.vertices, x + (w - tw) * 0.5, y + (h - th) * 0.5, label, scale, GUI_COLOR_TEXT)
 }
 
 @(private = "file")
@@ -768,6 +951,49 @@ append_delete_overlay :: proc(gui: ^GUI, width, height: u32) {
 	gui.delete_cancel_y = btn_y
 	gui.delete_cancel_w = btn_w
 	gui.delete_cancel_h = btn_h
+}
+
+@(private = "file")
+append_loadout_overlay :: proc(gui: ^GUI, width, height: u32) {
+	vertices := &gui.vertices
+	append_gui_quad(vertices, 0, 0, f32(width), f32(height), GUI_COLOR_DIM)
+
+	btn_w := LOADOUT_BTN_W
+	btn_h := LOADOUT_BTN_H
+	min_w := btn_w + LOADOUT_BTN_INSET * 2
+	min_h := btn_h * 2 + LOADOUT_BTN_INSET * 3
+	panel_w := max(f32(width) - LOADOUT_INSET * 2, min_w)
+	panel_h := max(f32(height) - LOADOUT_INSET * 2, min_h)
+	panel_x := max((f32(width) - panel_w) * 0.5, 0)
+	panel_y := max((f32(height) - panel_h) * 0.5, 0)
+	append_gui_quad(vertices, panel_x, panel_y, panel_w, panel_h, GUI_COLOR_PANEL)
+
+	cancel_x := panel_x + panel_w - LOADOUT_BTN_INSET - btn_w
+	cancel_y := panel_y + LOADOUT_BTN_INSET
+	begin_x := cancel_x
+	begin_y := panel_y + panel_h - LOADOUT_BTN_INSET - btn_h
+	append_gui_quad(vertices, cancel_x, cancel_y, btn_w, btn_h, GUI_COLOR_BTN)
+	append_gui_quad(vertices, begin_x, begin_y, btn_w, btn_h, GUI_COLOR_CONFIRM)
+
+	btn_scale := f32(1.6)
+	begin_label := "Begin"
+	cancel_label := "Cancel"
+	bw := f32(easy_font.width(begin_label)) * btn_scale
+	bh := f32(easy_font.height(begin_label)) * btn_scale
+	cw := f32(easy_font.width(cancel_label)) * btn_scale
+	ch := f32(easy_font.height(cancel_label)) * btn_scale
+	append_gui_text_color(vertices, begin_x + (btn_w - bw) * 0.5, begin_y + (btn_h - bh) * 0.5, begin_label, btn_scale, GUI_COLOR_TEXT)
+	append_gui_text_color(vertices, cancel_x + (btn_w - cw) * 0.5, cancel_y + (btn_h - ch) * 0.5, cancel_label, btn_scale, GUI_COLOR_TEXT)
+
+	gui.loadout_on = true
+	gui.loadout_begin_x = begin_x
+	gui.loadout_begin_y = begin_y
+	gui.loadout_begin_w = btn_w
+	gui.loadout_begin_h = btn_h
+	gui.loadout_cancel_x = cancel_x
+	gui.loadout_cancel_y = cancel_y
+	gui.loadout_cancel_w = btn_w
+	gui.loadout_cancel_h = btn_h
 }
 
 @(private = "file")

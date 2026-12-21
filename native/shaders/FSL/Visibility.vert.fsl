@@ -15,6 +15,6 @@ VSOutput VS_MAIN(VSInput In)
 {
     INIT_MAIN;
     VSOutput Out;
-    Out.Position = mul(mul(gScene.viewProj, gScene.model), float4(In.Position, 1.0));
+    Out.Position = mul(gScene.viewProj, float4(In.Position, 1.0));
     RETURN(Out);
 }

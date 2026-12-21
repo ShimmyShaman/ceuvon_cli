@@ -6,7 +6,9 @@ Models are authored inMixar and rigged with Mixie's built-in agent or with LLM A
 
 The art style is stylized naturalistic RTS and Third-Person RPG with a medieval manuscript-inspired painterly sensibility, rendered with PBR materials, directional sunlight, ambient/AO, and approximated global illumination. The priority is a bright, readable battlefield that still feels material-rich and atmospheric rather than either pure cartoon or full photorealism.
 
-The server is being developed in a seperate repository at "C:\dev\ceuavon_srv"
+The sibling server repo lives at `..\srv` (`C:\dev\ceuvon\srv`). Shared Odin packages (`logging`, `utility`) live at the dual-repo parent `C:\dev\ceuvon` — not inside either `.git`. Builds pass `-collection:shared=..` (see `ols.json`).
+
+Quick mock play from the parent folder: `..\play-ceuvon.bat` (builds if needed, then starts `ceuvon_srv.exe` + `ceuvon.exe`).
 
 ## Lobby mock identity
 

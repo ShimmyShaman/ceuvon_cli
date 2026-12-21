@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-import clog "logging"
+import clog "shared:logging"
 
 DEFAULT_MOCK_ID :: "player"
 DEFAULT_MOCK_PROOF :: "ceuvon-mock"

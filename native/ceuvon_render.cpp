@@ -17,8 +17,10 @@
 #include "Utilities/Interfaces/IMemory.h"
 
 static const uint32_t FRAME_COUNT = 2;
-static const uint32_t MAX_GUI_VERTICES = 6150;
-static const uint32_t CUBE_INDEX_COUNT = 36;
+static const uint32_t MAX_GUI_VERTICES = 24582;
+static const uint32_t MAX_MESH_VERTICES = 16384;
+static const uint32_t MAX_MESH_INDICES = 24576;
+static const uint32_t MAX_MESH_TRIANGLES = 8192;
 
 static char g_error[512];
 
@@ -43,9 +45,9 @@ static TFPipeline*     g_visibility_pipeline;
 static TFPipeline*     g_shade_pipeline;
 static TFPipeline*     g_gui_pipeline;
 static TFSampler*      g_sampler;
-static TFBuffer*       g_cube_vertices;
-static TFBuffer*       g_cube_indices;
-static TFBuffer*       g_triangles;
+static TFBuffer*       g_mesh_vertices[FRAME_COUNT];
+static TFBuffer*       g_mesh_indices[FRAME_COUNT];
+static TFBuffer*       g_triangles[FRAME_COUNT];
 static TFBuffer*       g_scene[FRAME_COUNT];
 static TFBuffer*       g_gui[FRAME_COUNT];
 static TFRenderTarget* g_visibility;
@@ -64,129 +66,56 @@ static void set_error(const char* message)
 
 const char* ceuvon_render_last_error(void) { return g_error; }
 
-struct CubeVertex
+static bool create_mesh_buffers()
 {
-    float position[3];
-};
-
-struct TriRecordCPU
-{
-    float normal[4];
-    float color[4];
-};
-
-static void add_face(CubeVertex* vertices, uint16_t* indices, TriRecordCPU* triangles, uint32_t* vertex_count, uint32_t* index_count,
-                      uint32_t* triangle_count, const float corners[8][3], const int quad[4], const float normal[3], const float color[3])
-{
-    uint16_t base = (uint16_t)*vertex_count;
-    for (int i = 0; i < 4; ++i)
-    {
-        const float* corner = corners[quad[i]];
-        vertices[*vertex_count].position[0] = corner[0];
-        vertices[*vertex_count].position[1] = corner[1];
-        vertices[*vertex_count].position[2] = corner[2];
-        *vertex_count += 1;
-    }
-    const uint16_t local[6] = { 0, 1, 2, 0, 2, 3 };
-    for (int i = 0; i < 6; ++i)
-    {
-        indices[*index_count] = base + local[i];
-        *index_count += 1;
-    }
-    for (int i = 0; i < 2; ++i)
-    {
-        triangles[*triangle_count].normal[0] = normal[0];
-        triangles[*triangle_count].normal[1] = normal[1];
-        triangles[*triangle_count].normal[2] = normal[2];
-        triangles[*triangle_count].normal[3] = 0;
-        triangles[*triangle_count].color[0] = color[0];
-        triangles[*triangle_count].color[1] = color[1];
-        triangles[*triangle_count].color[2] = color[2];
-        triangles[*triangle_count].color[3] = 1;
-        *triangle_count += 1;
-    }
-}
-
-static bool create_cube()
-{
-    const float minv = -0.6f;
-    const float maxv = 0.6f;
-    const float corners[8][3] = {
-        { minv, minv, minv }, { maxv, minv, minv }, { maxv, maxv, minv }, { minv, maxv, minv },
-        { minv, minv, maxv }, { maxv, minv, maxv }, { maxv, maxv, maxv }, { minv, maxv, maxv },
-    };
-    const int quads[6][4] = {
-        { 4, 5, 6, 7 }, { 0, 3, 2, 1 }, { 5, 1, 2, 6 }, { 0, 4, 7, 3 }, { 7, 6, 2, 3 }, { 0, 1, 5, 4 },
-    };
-    const float normals[6][3] = {
-        { 0, 0, 1 }, { 0, 0, -1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 },
-    };
-    const float colors[6][3] = {
-        { 0.72f, 0.58f, 0.36f }, { 0.45f, 0.38f, 0.28f }, { 0.62f, 0.44f, 0.30f },
-        { 0.36f, 0.42f, 0.34f }, { 0.78f, 0.70f, 0.48f }, { 0.30f, 0.28f, 0.24f },
-    };
-
-    CubeVertex    vertices[24];
-    uint16_t      indices[36];
-    TriRecordCPU triangles[12];
-    uint32_t      vertex_count = 0;
-    uint32_t      index_count = 0;
-    uint32_t      triangle_count = 0;
-    for (int face = 0; face < 6; ++face)
-    {
-        add_face(vertices, indices, triangles, &vertex_count, &index_count, &triangle_count, corners, quads[face], normals[face], colors[face]);
-    }
-
     TFBufferLoadDesc vertices_desc = {};
     vertices_desc.mDesc.mDescriptors = TF_DESCRIPTOR_TYPE_VERTEX_BUFFER;
-    vertices_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_GPU_ONLY;
-    vertices_desc.mDesc.mSize = sizeof(vertices);
-    vertices_desc.pData = vertices;
-    vertices_desc.ppBuffer = &g_cube_vertices;
-    addResource(&vertices_desc, NULL);
+    vertices_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+    vertices_desc.mDesc.mFlags = TF_BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+    vertices_desc.mDesc.mSize = MAX_MESH_VERTICES * sizeof(CeuvonMeshVertex);
 
     TFBufferLoadDesc indices_desc = {};
     indices_desc.mDesc.mDescriptors = TF_DESCRIPTOR_TYPE_INDEX_BUFFER;
-    indices_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_GPU_ONLY;
-    indices_desc.mDesc.mSize = sizeof(indices);
-    indices_desc.pData = indices;
-    indices_desc.ppBuffer = &g_cube_indices;
-    addResource(&indices_desc, NULL);
+    indices_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+    indices_desc.mDesc.mFlags = TF_BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+    indices_desc.mDesc.mSize = MAX_MESH_INDICES * sizeof(uint16_t);
 
     TFBufferLoadDesc triangle_desc = {};
     triangle_desc.mDesc.mDescriptors = TF_DESCRIPTOR_TYPE_BUFFER;
-    triangle_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_GPU_ONLY;
-    triangle_desc.mDesc.mElementCount = 12;
-    triangle_desc.mDesc.mStructStride = sizeof(TriRecordCPU);
-    triangle_desc.mDesc.mSize = sizeof(triangles);
-    triangle_desc.pData = triangles;
-    triangle_desc.ppBuffer = &g_triangles;
-    addResource(&triangle_desc, NULL);
+    triangle_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+    triangle_desc.mDesc.mFlags = TF_BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+    triangle_desc.mDesc.mElementCount = MAX_MESH_TRIANGLES;
+    triangle_desc.mDesc.mStructStride = sizeof(CeuvonTriRecord);
+    triangle_desc.mDesc.mSize = MAX_MESH_TRIANGLES * sizeof(CeuvonTriRecord);
 
     TFBufferLoadDesc scene_desc = {};
     scene_desc.mDesc.mDescriptors = TF_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     scene_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
     scene_desc.mDesc.mFlags = TF_BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
     scene_desc.mDesc.mSize = sizeof(SceneDataCPU);
-    for (uint32_t i = 0; i < FRAME_COUNT; ++i)
-    {
-        scene_desc.ppBuffer = &g_scene[i];
-        addResource(&scene_desc, NULL);
-    }
 
     TFBufferLoadDesc gui_desc = {};
     gui_desc.mDesc.mDescriptors = TF_DESCRIPTOR_TYPE_VERTEX_BUFFER;
     gui_desc.mDesc.mMemoryUsage = TF_RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
     gui_desc.mDesc.mFlags = TF_BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
     gui_desc.mDesc.mSize = MAX_GUI_VERTICES * sizeof(CeuvonGuiVertex);
+
     for (uint32_t i = 0; i < FRAME_COUNT; ++i)
     {
+        vertices_desc.ppBuffer = &g_mesh_vertices[i];
+        addResource(&vertices_desc, NULL);
+        indices_desc.ppBuffer = &g_mesh_indices[i];
+        addResource(&indices_desc, NULL);
+        triangle_desc.ppBuffer = &g_triangles[i];
+        addResource(&triangle_desc, NULL);
+        scene_desc.ppBuffer = &g_scene[i];
+        addResource(&scene_desc, NULL);
         gui_desc.ppBuffer = &g_gui[i];
         addResource(&gui_desc, NULL);
     }
 
     waitForAllResourceLoads();
-    return g_cube_vertices && g_cube_indices && g_triangles && g_scene[0] && g_gui[0];
+    return g_mesh_vertices[0] && g_mesh_indices[0] && g_triangles[0] && g_scene[0] && g_gui[0];
 }
 
 static bool create_targets()
@@ -253,11 +182,11 @@ static bool create_swapchain()
     return g_swap != NULL;
 }
 
-static TFVertexLayout cube_layout()
+static TFVertexLayout mesh_layout()
 {
     TFVertexLayout layout = {};
     layout.mBindingCount = 1;
-    layout.mBindings[0].mStride = sizeof(CubeVertex);
+    layout.mBindings[0].mStride = sizeof(CeuvonMeshVertex);
     layout.mAttribCount = 1;
     layout.mAttribs[0].mSemantic = TF_SEMANTIC_POSITION;
     layout.mAttribs[0].mFormat = TinyImageFormat_R32G32B32_SFLOAT;
@@ -320,7 +249,7 @@ static bool create_pipelines()
     depth.mDepthWrite = true;
     depth.mDepthFunc = TF_CMP_LEQUAL;
 
-    TFVertexLayout cube = cube_layout();
+    TFVertexLayout cube = mesh_layout();
     TinyImageFormat visibility_format = g_visibility->mFormat;
     TFPipelineDesc desc = {};
     desc.mType = TF_PIPELINE_TYPE_GRAPHICS;
@@ -367,18 +296,18 @@ static void bind_descriptors()
     TFDescriptorData persistent[3] = {};
     persistent[0].mIndex = SRT_RES_IDX(SrtData, Persistent, gVisibility);
     persistent[0].ppTextures = &g_visibility->pTexture;
-    persistent[1].mIndex = SRT_RES_IDX(SrtData, Persistent, gTriangles);
-    persistent[1].ppBuffers = &g_triangles;
-    persistent[2].mIndex = SRT_RES_IDX(SrtData, Persistent, gPointSampler);
-    persistent[2].ppSamplers = &g_sampler;
-    updateDescriptorSet(g_renderer, 0, g_set_persistent, 3, persistent);
+    persistent[1].mIndex = SRT_RES_IDX(SrtData, Persistent, gPointSampler);
+    persistent[1].ppSamplers = &g_sampler;
+    updateDescriptorSet(g_renderer, 0, g_set_persistent, 2, persistent);
 
     for (uint32_t i = 0; i < FRAME_COUNT; ++i)
     {
-        TFDescriptorData frame = {};
-        frame.mIndex = SRT_RES_IDX(SrtData, PerFrame, gScene);
-        frame.ppBuffers = &g_scene[i];
-        updateDescriptorSet(g_renderer, i, g_set_frame, 1, &frame);
+        TFDescriptorData frame[2] = {};
+        frame[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gScene);
+        frame[0].ppBuffers = &g_scene[i];
+        frame[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gTriangles);
+        frame[1].ppBuffers = &g_triangles[i];
+        updateDescriptorSet(g_renderer, i, g_set_frame, 2, frame);
     }
 }
 
@@ -449,7 +378,7 @@ int ceuvon_render_init(void* hwnd, uint32_t width, uint32_t height)
                               TF_ADDRESS_MODE_CLAMP_TO_EDGE, TF_ADDRESS_MODE_CLAMP_TO_EDGE };
     addSampler(g_renderer, &sampler, &g_sampler);
 
-    if (!create_cube() || !create_swapchain() || !create_targets())
+    if (!create_mesh_buffers() || !create_swapchain() || !create_targets())
     {
         set_error("Failed to create Forge buffers, swapchain, or visibility targets");
         return 0;
@@ -487,8 +416,10 @@ static void resize_targets(uint32_t width, uint32_t height)
     bind_descriptors();
 }
 
-int ceuvon_render_frame(const float view_proj[16], const float model[16], const CeuvonGuiVertex* gui_vertices, uint32_t gui_vertex_count,
-                        uint32_t width, uint32_t height)
+int ceuvon_render_frame(const float view_proj[16], const float model[16], const CeuvonMeshVertex* mesh_vertices, uint32_t mesh_vertex_count,
+                        const uint16_t* mesh_indices, uint32_t mesh_index_count, const CeuvonTriRecord* mesh_triangles,
+                        uint32_t mesh_triangle_count, const CeuvonGuiVertex* gui_vertices, uint32_t gui_vertex_count, uint32_t width,
+                        uint32_t height)
 {
     if (!g_ready || !view_proj || !model || width == 0 || height == 0)
         return 0;
@@ -497,6 +428,13 @@ int ceuvon_render_frame(const float view_proj[16], const float model[16], const 
         set_error("GUI vertex buffer is too small for this frame");
         return 0;
     }
+    if (mesh_vertex_count > MAX_MESH_VERTICES || mesh_index_count > MAX_MESH_INDICES || mesh_triangle_count > MAX_MESH_TRIANGLES)
+    {
+        set_error("Mesh buffers are too small for this frame");
+        return 0;
+    }
+    if ((mesh_vertex_count > 0 && !mesh_vertices) || (mesh_index_count > 0 && !mesh_indices) || (mesh_triangle_count > 0 && !mesh_triangles))
+        return 0;
     if (width != g_width || height != g_height)
         resize_targets(width, height);
     if (!g_swap || !g_visibility || !g_depth)
@@ -520,6 +458,28 @@ int ceuvon_render_frame(const float view_proj[16], const float model[16], const 
     memcpy(scene_update.pMappedData, &scene, sizeof(scene));
     endUpdateResource(&scene_update);
 
+    if (mesh_vertex_count > 0)
+    {
+        TFBufferUpdateDesc vertex_update = { g_mesh_vertices[g_frame] };
+        beginUpdateResource(&vertex_update);
+        memcpy(vertex_update.pMappedData, mesh_vertices, mesh_vertex_count * sizeof(CeuvonMeshVertex));
+        endUpdateResource(&vertex_update);
+    }
+    if (mesh_index_count > 0)
+    {
+        TFBufferUpdateDesc index_update = { g_mesh_indices[g_frame] };
+        beginUpdateResource(&index_update);
+        memcpy(index_update.pMappedData, mesh_indices, mesh_index_count * sizeof(uint16_t));
+        endUpdateResource(&index_update);
+    }
+    if (mesh_triangle_count > 0)
+    {
+        TFBufferUpdateDesc triangle_update = { g_triangles[g_frame] };
+        beginUpdateResource(&triangle_update);
+        memcpy(triangle_update.pMappedData, mesh_triangles, mesh_triangle_count * sizeof(CeuvonTriRecord));
+        endUpdateResource(&triangle_update);
+    }
+
     if (gui_vertex_count > 0 && gui_vertices)
     {
         TFBufferUpdateDesc gui_update = { g_gui[g_frame] };
@@ -538,8 +498,7 @@ int ceuvon_render_frame(const float view_proj[16], const float model[16], const 
     TFRenderTargetBarrier to_draw[] = { { swap_target, TF_RESOURCE_STATE_PRESENT, TF_RESOURCE_STATE_RENDER_TARGET } };
     cmdResourceBarrier(cmd, 0, NULL, 0, NULL, 1, to_draw);
 
-    // Hardware visibility pass. The cube is rigid, so its vertices are uploaded once.
-    // Animated units will compute-pre-skin into this same vertex buffer before the draw.
+    // Hardware visibility pass. Greybox meshes are uploaded each frame in world space.
     TFRenderTargetBarrier visibility_to_draw[] = {
         { g_visibility, TF_RESOURCE_STATE_SHADER_RESOURCE, TF_RESOURCE_STATE_RENDER_TARGET }
     };
@@ -552,11 +511,14 @@ int ceuvon_render_frame(const float view_proj[16], const float model[16], const 
     cmdBindRenderTargets(cmd, &visibility_pass);
     cmdSetViewport(cmd, 0, 0, (float)g_width, (float)g_height, 0, 1);
     cmdSetScissor(cmd, 0, 0, g_width, g_height);
-    uint32_t cube_stride = sizeof(CubeVertex);
-    cmdBindPipeline(cmd, g_visibility_pipeline);
-    cmdBindVertexBuffer(cmd, 1, &g_cube_vertices, &cube_stride, NULL);
-    cmdBindIndexBuffer(cmd, g_cube_indices, TF_INDEX_TYPE_UINT16, 0);
-    cmdDrawIndexed(cmd, CUBE_INDEX_COUNT, 0, 0);
+    if (mesh_index_count > 0 && mesh_vertex_count > 0)
+    {
+        uint32_t mesh_stride = sizeof(CeuvonMeshVertex);
+        cmdBindPipeline(cmd, g_visibility_pipeline);
+        cmdBindVertexBuffer(cmd, 1, &g_mesh_vertices[g_frame], &mesh_stride, NULL);
+        cmdBindIndexBuffer(cmd, g_mesh_indices[g_frame], TF_INDEX_TYPE_UINT16, 0);
+        cmdDrawIndexed(cmd, mesh_index_count, 0, 0);
+    }
     cmdBindRenderTargets(cmd, NULL);
 
     TFRenderTargetBarrier visibility_to_read[] = {
@@ -652,12 +614,15 @@ void ceuvon_render_shutdown(void)
         if (g_image_acquired[i])
             exitSemaphore(g_renderer, g_image_acquired[i]);
     }
-    if (g_triangles)
-        removeResource(g_triangles);
-    if (g_cube_indices)
-        removeResource(g_cube_indices);
-    if (g_cube_vertices)
-        removeResource(g_cube_vertices);
+    for (uint32_t i = 0; i < FRAME_COUNT; ++i)
+    {
+        if (g_triangles[i])
+            removeResource(g_triangles[i]);
+        if (g_mesh_indices[i])
+            removeResource(g_mesh_indices[i]);
+        if (g_mesh_vertices[i])
+            removeResource(g_mesh_vertices[i]);
+    }
     exitResourceLoaderInterface(g_renderer);
     exitGpuCmdRing(g_renderer, &g_ring);
     if (g_queue)
